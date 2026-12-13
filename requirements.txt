@@ -1,0 +1,6 @@
+Pillow
+pillow-heif
+matplotlib
+numpy
+pandas
+folium

@@ -1,0 +1,12 @@
+# Dataset
+dataset/train/*
+dataset/test/*
+desktop.ini
+
+# Virtual environments
+.venv/
+venv/
+.env
+
+# VS Code
+.vscode/
