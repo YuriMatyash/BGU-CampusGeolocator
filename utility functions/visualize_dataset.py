@@ -1,4 +1,4 @@
-# Run with --serve to open the interactive maps in your browser.
+# Run with "python visualize_dataset.py --serve" to open the interactive maps in your browser.
 from pathlib import Path
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +13,7 @@ import numpy as np
 # ==================== Configuration ====================
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATASET_PATH = PROJECT_ROOT / "datasets"
+DATASET_PATH = PROJECT_ROOT / "dataset"
 CSV_PATH = DATASET_PATH / "coordinates.csv"
 
 EARTH_RADIUS = 6_371_000

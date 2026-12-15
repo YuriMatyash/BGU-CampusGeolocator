@@ -1,6 +1,6 @@
 # Dataset
-dataset/train/*
-dataset/test/*
+dataset/
+dataset
 desktop.ini
 
 # Virtual environments
