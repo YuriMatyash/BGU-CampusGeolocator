@@ -1,0 +1,7 @@
+{
+  "run_name": "my_experiment",
+  "strategy": "template",
+  "epochs": 20,
+  "batch_size": 32,
+  "seed": 42
+}

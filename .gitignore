@@ -1,12 +1,62 @@
-# Dataset
-dataset/
-dataset
-desktop.ini
+# ===== Dataset & Photos (large - live on Drive, synced locally) =====
+/dataset/
+/datasets/
+/raw_dataset/
+/dataset_*/
+/data/
+gt.csv
+coordinates.csv
+.drive_manifest.json
+!splits.csv
 
-# Virtual environments
+# Prevent accidental photo / archive commits anywhere in the repo
+*.jpg
+*.JPG
+*.jpeg
+*.JPEG
+*.png
+*.PNG
+*.heic
+*.HEIC
+*.heif
+*.HEIF
+*.zip
+*.tar
+*.tar.gz
+!docs/**
+
+# Local untracked PDFs
+Final Instructions.pdf
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# ===== Virtual environments / secrets =====
 .venv/
 venv/
+env/
 .env
+.env.*
+!.env.example
 
-# VS Code
+# ===== Model weights / training outputs =====
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+checkpoints/
+runs/
+outputs/
+wandb/
+lightning_logs/
+
+# ===== Editors / OS =====
 .vscode/
+.idea/
+desktop.ini
+Thumbs.db
+.DS_Store
