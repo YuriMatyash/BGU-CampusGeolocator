@@ -137,7 +137,7 @@ def plot_coverage(df, splits, title, filename):
 # ==================== Interactive Maps ====================
 
 def render_map(points, bounds, title):
-    """Generate a standalone interactive street map with embedded GPS data."""
+    """Generate a standalone interactive satellite map with embedded GPS data."""
     template = '''<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -158,7 +158,7 @@ html, body, #map { height: 100%; width: 100%; margin: 0; }
 </head>
 <body>
 <div id="map"></div>
-<div id="panel"><strong id="title"></strong><div id="layers"></div><div id="status">Loading street map…</div></div>
+<div id="panel"><strong id="title"></strong><div id="layers"></div><div id="status">Loading satellite map…</div></div>
 <script>
 const points = __POINTS__;
 const bounds = __BOUNDS__;
@@ -167,7 +167,20 @@ const status = document.getElementById('status');
 document.getElementById('title').textContent = title;
 try {
  const map = new maplibregl.Map({
-   container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty',
+   container: 'map',
+   style: {
+     version: 8,
+     sources: {
+       satellite: {
+         type: 'raster',
+         tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+         tileSize: 256,
+         maxzoom: 17,
+         attribution: 'Imagery &copy; Esri, Vantor, Earthstar Geographics, and the GIS User Community'
+       }
+     },
+     layers: [{id: 'satellite', type: 'raster', source: 'satellite'}]
+   },
    bounds: bounds, fitBoundsOptions: {padding: 65, maxZoom: 20},
    maxZoom: 22, pitchWithRotate: false, dragRotate: false
  });
