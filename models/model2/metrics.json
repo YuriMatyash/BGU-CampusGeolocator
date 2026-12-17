@@ -1,0 +1,10 @@
+{
+    "best_epoch": 4,
+    "best_test_loss": 0.006178421373276607,
+    "test_images": 23,
+    "mean_error_m": 13.749797864421208,
+    "median_error_m": 10.929044720569737,
+    "rmse_m": 15.720586526335591,
+    "within_5m_percent": 8.695652173913043,
+    "within_10m_percent": 30.434782608695656
+}

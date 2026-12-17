@@ -2,6 +2,7 @@
 dataset/
 dataset
 desktop.ini
+models/model2/masks/
 
 # Virtual environments
 .venv/

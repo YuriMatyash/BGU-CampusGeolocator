@@ -1,0 +1,13 @@
+{
+    "test_images": 23,
+    "final_epoch": 20,
+    "final_train_loss": 0.001170715568273255,
+    "final_test_loss": 0.0072516444665582285,
+    "best_epoch": 19,
+    "best_test_loss": 0.006678197289938512,
+    "mean_error_m": 15.732996155802336,
+    "median_error_m": 15.323553670901338,
+    "rmse_m": 17.03131727702235,
+    "within_5m_percent": 4.3478260869565215,
+    "within_10m_percent": 17.391304347826086
+}
