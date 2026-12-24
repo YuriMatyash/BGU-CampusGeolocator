@@ -1,10 +1,11 @@
 """Convert raw split folders (train/, test/, including nested subfolders) into
 the official course dataset format and generate/update the committed splits.csv file.
 
-Official format (per Final Instructions.pdf):
+Official format (per Final Instructions.pdf) + extended metadata file:
     dataset/
       images/          # .jpg / .png with EXIF rotation baked in
       gt.csv           # image_name,Latitude,Longitude
+      gt_extended.csv  # image_name,Latitude,Longitude,phone_type,hour,GPSImgDirection,GPSProcessingMethod,FNumber
 
 Committed split file (in repo root):
     splits.csv         # image_name,split   (train | val | test)
@@ -21,10 +22,11 @@ import argparse
 import csv
 import math
 import random
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from PIL.ExifTags import GPS, IFD
+from PIL.ExifTags import Base, GPS, IFD
 from pillow_heif import register_heif_opener
 
 from geolocator import config
@@ -34,9 +36,106 @@ register_heif_opener()
 SUPPORTED_FORMATS = {".jpg", ".jpeg", ".png", ".heic", ".heif"}
 FOLDER_SPLITS = ("train", "val", "test")
 JPEG_QUALITY = 95
+GT_COLUMNS = ["image_name", "Latitude", "Longitude"]
+GT_EXTENDED_COLUMNS = [
+    "image_name",
+    "Latitude",
+    "Longitude",
+    "phone_type",
+    "hour",
+    "GPSImgDirection",
+    "GPSProcessingMethod",
+    "FNumber",
+]
 
 
-# ==================== EXIF GPS extraction ====================
+# ==================== EXIF GPS & metadata extraction ====================
+
+def _safe_get_ifd(exif, ifd_tag):
+    try:
+        return exif.get_ifd(ifd_tag) or {}
+    except Exception:
+        return {}
+
+
+def _clean_exif_text(value):
+    """Convert an EXIF string/bytes tag to a stripped str without NUL padding."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="ignore")
+    return str(value).replace("\x00", "").strip()
+
+
+def _decode_gps_processing_method(value):
+    """Decode EXIF GPSProcessingMethod (tag 0x001B), stripping its 8-byte charset header."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        if value.startswith(b"ASCII\x00\x00\x00"):
+            text = value[8:].decode("ascii", errors="ignore")
+        elif value.startswith(b"UNICODE\x00"):
+            payload = value[8:]
+            encoding = "utf-16" if payload.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-16-le"
+            text = payload.decode(encoding, errors="ignore")
+        elif value.startswith(b"JIS\x00\x00\x00\x00\x00"):
+            text = value[8:].decode("shift_jis", errors="ignore")
+        elif value.startswith(b"\x00" * 8):
+            text = value[8:].decode("utf-8", errors="ignore")
+        else:
+            text = value.decode("utf-8", errors="ignore")
+    else:
+        text = str(value)
+        if text.startswith("ASCII\x00\x00\x00"):
+            text = text[8:]
+    return text.replace("\x00", "").strip()
+
+
+def _to_finite_float(value):
+    """Convert an EXIF numeric/rational tag to a finite float, or '' if missing/invalid."""
+    if value is None:
+        return ""
+    try:
+        if isinstance(value, tuple) and len(value) == 2:
+            result = float(value[0]) / float(value[1])
+        else:
+            result = float(value)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return ""
+    return result if math.isfinite(result) else ""
+
+
+def _extract_phone_type(exif):
+    """Combine EXIF Make + Model (avoiding duplicate brand prefixes), or '' if absent."""
+    make = _clean_exif_text(exif.get(Base.Make))
+    model = _clean_exif_text(exif.get(Base.Model))
+    if make and model:
+        if model.lower().startswith(make.lower()):
+            return model
+        return f"{make} {model}"
+    return model or make
+
+
+def _extract_hour(exif, exif_ifd):
+    """Extract local capture time ('HH:MM:SS') from EXIF DateTime tags, or '' if absent."""
+    candidates = (
+        exif_ifd.get(Base.DateTimeOriginal),
+        exif_ifd.get(Base.DateTimeDigitized),
+        exif.get(Base.DateTime),
+        exif.get(Base.DateTimeOriginal),
+        exif.get(Base.DateTimeDigitized),
+    )
+    for raw in candidates:
+        text = _clean_exif_text(raw)
+        if not text:
+            continue
+        base = text[:19].strip()
+        for fmt in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                return datetime.strptime(base, fmt).strftime("%H:%M:%S")
+            except ValueError:
+                continue
+    return ""
 
 def to_decimal(coordinate, direction):
     """Convert EXIF DMS GPS coordinates to signed decimal degrees."""
@@ -50,7 +149,7 @@ def to_decimal(coordinate, direction):
 def extract_gps(image):
     """Extract (latitude, longitude) from an open PIL Image, or None if missing/invalid."""
     exif = image.getexif()
-    gps = exif.get_ifd(IFD.GPSInfo)
+    gps = _safe_get_ifd(exif, IFD.GPSInfo)
     required = (GPS.GPSLatitude, GPS.GPSLatitudeRef, GPS.GPSLongitude, GPS.GPSLongitudeRef)
     if not gps or not all(tag in gps for tag in required):
         return None
@@ -62,6 +161,25 @@ def extract_gps(image):
     if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
         return None
     return lat, lon
+
+
+def extract_exif_metadata(image):
+    """Extract extra EXIF columns (phone_type, hour, GPSImgDirection, GPSProcessingMethod, FNumber)."""
+    exif = image.getexif()
+    exif_ifd = _safe_get_ifd(exif, IFD.Exif)
+    gps_ifd = _safe_get_ifd(exif, IFD.GPSInfo)
+
+    f_number = exif_ifd.get(Base.FNumber)
+    if f_number is None:
+        f_number = exif.get(Base.FNumber)
+
+    return {
+        "phone_type": _extract_phone_type(exif),
+        "hour": _extract_hour(exif, exif_ifd),
+        "GPSImgDirection": _to_finite_float(gps_ifd.get(GPS.GPSImgDirection)),
+        "GPSProcessingMethod": _decode_gps_processing_method(gps_ifd.get(GPS.GPSProcessingMethod)),
+        "FNumber": _to_finite_float(f_number),
+    }
 
 
 # ==================== Splits management ====================
@@ -187,7 +305,7 @@ def _save_normalized_image(image, dest_path):
 
 def prepare_dataset(raw_dir=None, out_dir=None, splits_path=None,
                     val_fraction=0.0, seed=42, overwrite=False, reset_splits=False):
-    """Convert raw train/test folders -> official images/ + gt.csv and update splits.csv."""
+    """Convert raw train/test folders -> official images/ + gt.csv + gt_extended.csv and update splits.csv."""
     raw_dir = Path(raw_dir or config.RAW_DATASET_DIR)
     out_dir = Path(out_dir or config.DATASET_DIR)
     splits_path = Path(splits_path or config.SPLITS_CSV)
@@ -205,6 +323,7 @@ def prepare_dataset(raw_dir=None, out_dir=None, splits_path=None,
 
     images_dir.mkdir(parents=True, exist_ok=True)
     gt_csv = out_dir / "gt.csv"
+    gt_extended_csv = out_dir / "gt_extended.csv"
 
     used_names = set()
     gt_rows = []
@@ -222,6 +341,7 @@ def prepare_dataset(raw_dir=None, out_dir=None, splits_path=None,
                     skipped += 1
                     continue
 
+                meta = extract_exif_metadata(image)
                 out_name = _unique_output_name(src_path, folder_split, used_names)
                 dest_path = images_dir / out_name
                 if overwrite or not dest_path.is_file() or dest_path.stat().st_mtime < src_path.stat().st_mtime:
@@ -231,7 +351,16 @@ def prepare_dataset(raw_dir=None, out_dir=None, splits_path=None,
                     reused += 1
 
                 used_names.add(out_name)
-                gt_rows.append((out_name, coords[0], coords[1]))
+                gt_rows.append((
+                    out_name,
+                    coords[0],
+                    coords[1],
+                    meta["phone_type"],
+                    meta["hour"],
+                    meta["GPSImgDirection"],
+                    meta["GPSProcessingMethod"],
+                    meta["FNumber"],
+                ))
                 folder_by_image[out_name] = folder_split
         except Exception as e:
             print(f"Error: {rel_path.as_posix()}: {e}")
@@ -240,7 +369,12 @@ def prepare_dataset(raw_dir=None, out_dir=None, splits_path=None,
     gt_rows.sort(key=lambda row: row[0])
     with gt_csv.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
-        writer.writerow(["image_name", "Latitude", "Longitude"])
+        writer.writerow(GT_COLUMNS)
+        writer.writerows(row[:3] for row in gt_rows)
+
+    with gt_extended_csv.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(GT_EXTENDED_COLUMNS)
         writer.writerows(gt_rows)
 
     existing = {} if reset_splits else load_splits(splits_path)
@@ -252,18 +386,19 @@ def prepare_dataset(raw_dir=None, out_dir=None, splits_path=None,
     print(f"Images written: {converted} converted, {reused} up to date, {skipped} skipped")
     print(f"Splits:         train={counts['train']}, val={counts['val']}, test={counts['test']}")
     print(f"Official data:  {images_dir} & {gt_csv}")
+    print(f"Extended GT:    {gt_extended_csv}")
     print(f"Splits file:    {splits_path}")
     return gt_csv, splits_path
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Convert raw train/test folders to official images/ + gt.csv and splits.csv."
+        description="Convert raw train/test folders to official images/ + gt.csv + gt_extended.csv and splits.csv."
     )
     parser.add_argument("--raw-dir", type=Path, default=None,
                         help="Folder containing raw train/ and test/ subfolders (default: RAW_DATASET_DIR).")
     parser.add_argument("--out-dir", type=Path, default=None,
-                        help="Output folder for images/ and gt.csv (default: DATASET_DIR).")
+                        help="Output folder for images/, gt.csv, and gt_extended.csv (default: DATASET_DIR).")
     parser.add_argument("--splits-csv", type=Path, default=None,
                         help="Where to write splits.csv (default: repo root splits.csv).")
     parser.add_argument("--val-fraction", type=float, default=0.0,

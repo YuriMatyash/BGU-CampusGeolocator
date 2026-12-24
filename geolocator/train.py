@@ -7,7 +7,7 @@
 
 Flow:
   1. Sync dataset from Drive (`update_data`) & prepare official `dataset/` if needed
-  2. Load `dataset/gt.csv` + `splits.csv` (`train` / `val` / `test`)
+  2. Load `dataset/gt_extended.csv` (or `dataset/gt.csv`) + `splits.csv` (`train` / `val` / `test`)
   3. Instantiate the chosen `Strategy`, fit training-only metadata, build DataLoaders
   4. Run epoch loop, evaluate in meters (`mean_m`, `median_m`, `p90_m`, `acc_*`),
      log `metrics.csv`, save `last.pt` and `best.pt` under `runs/<timestamp>_<run_name>/`
@@ -146,7 +146,7 @@ def make_run_dir(run_name):
 # ==================== Data ====================
 
 def prepare_data(cfg):
-    """Sync from Drive (unless skipped) and load gt.csv + splits.csv."""
+    """Sync from Drive (unless skipped) and load gt_extended.csv (or gt.csv) + splits.csv."""
     downloaded = 0
     official_remote = False
     if cfg.skip_update:
@@ -163,7 +163,10 @@ def prepare_data(cfg):
 
     splits_path = Path(cfg.splits_csv) if cfg.splits_csv else config.SPLITS_CSV
     if not official_remote and config.RAW_DATASET_DIR.is_dir() and (
-        downloaded or not config.GT_CSV.is_file() or not splits_path.is_file()
+        downloaded
+        or not config.GT_CSV.is_file()
+        or not config.GT_EXTENDED_CSV.is_file()
+        or not splits_path.is_file()
     ):
         prepare_dataset(
             raw_dir=config.RAW_DATASET_DIR,
@@ -172,7 +175,7 @@ def prepare_data(cfg):
             seed=cfg.seed,
         )
 
-    return load_dataset_table(config.GT_CSV, splits_path)
+    return load_dataset_table(config.resolve_gt_csv(), splits_path)
 
 
 def build_dataloaders(cfg, df, strategy):

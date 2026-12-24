@@ -110,7 +110,7 @@ geolocator/
   train.py                # strategy-agnostic training & evaluation runner
   data/
     update_data.py        # incremental Google Drive sync (MD5 manifest)
-    prepare_dataset.py    # raw train/test folders -> official dataset/images/ + gt.csv + splits.csv
+    prepare_dataset.py    # raw train/test folders -> dataset/images/ + gt.csv + gt_extended.csv + splits.csv
     visualize.py          # coverage scatter plots + interactive street maps
     dataset.py            # neutral CampusDataset: (transformed_image, float64 [lat, lon], index)
   strategies/
@@ -121,7 +121,8 @@ configs/
 splits.csv                # committed train/val/test split shared across all branches
 dataset/                  # local official course dataset (git-ignored)
   images/                 # .jpg / .png images
-  gt.csv                  # image_name,Latitude,Longitude
+  gt.csv                  # official 3 columns: image_name,Latitude,Longitude
+  gt_extended.csv         # + phone_type,hour,GPSImgDirection,GPSProcessingMethod,FNumber
 raw_dataset/              # local mirror of raw Drive folders before preparation (git-ignored)
 runs/                     # per-run checkpoints, config, and metrics (git-ignored)
 ```
@@ -134,7 +135,7 @@ All commands below are run from the project root with `venv` activated.
 ```bash
 python -m geolocator.data.update_data             # sync new / changed files from Drive
 python -m geolocator.data.update_data --dry-run   # preview what would be downloaded
-python -m geolocator.data.prepare_dataset         # build dataset/images/ + dataset/gt.csv + splits.csv
+python -m geolocator.data.prepare_dataset         # build dataset/images/ + gt.csv + gt_extended.csv + splits.csv
 python -m geolocator.data.visualize --serve       # generate plots + open interactive maps
 ```
 
@@ -148,7 +149,10 @@ How the two stages work:
   skipped automatically.
 - **Preparation (`prepare_dataset`):** Recursively scans `train/` and `test/` subfolders
   under `raw_dataset/`, extracts GPS EXIF, bakes in EXIF image rotation, saves RGB
-  `.jpg`/`.png` files into `dataset/images/`, writes `dataset/gt.csv`, and updates
+  `.jpg`/`.png` files into `dataset/images/`, writes `dataset/gt.csv` (official 3-column
+  course spec) and `dataset/gt_extended.csv` (adds `phone_type`, `hour`,
+  `GPSImgDirection`, `GPSProcessingMethod`, `FNumber` — loaded automatically when
+  present), and updates
   `splits.csv` (keeping every `test/` image in `test` and every `train/` image in `train`).
 
 

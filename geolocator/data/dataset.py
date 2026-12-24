@@ -1,7 +1,8 @@
 """Shared dataset loader for campus images labelled with GPS coordinates.
 
-Reads the official course dataset format (`dataset/images/` + `dataset/gt.csv`)
-joined with the committed `splits.csv` file (`image_name,split`).
+Reads `dataset/gt_extended.csv` when present (falling back to the official
+`dataset/gt.csv`) together with `dataset/images/`, joined with the committed
+`splits.csv` file (`image_name,split`).
 
 Contains no strategy-specific image augmentations or coordinate encodings;
 those are provided by each teammate's `Strategy`.
@@ -15,14 +16,16 @@ from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 from torch.utils.data import Dataset
 
+from geolocator import config
+
 register_heif_opener()
 
 VALID_SPLITS = {"train", "val", "test"}
 
 
-def load_gt(gt_csv):
-    """Read gt.csv (`image_name,Latitude,Longitude`) -> validated DataFrame."""
-    gt_csv = Path(gt_csv)
+def load_gt(gt_csv=None):
+    """Read gt_extended.csv (if present) or gt.csv -> validated DataFrame."""
+    gt_csv = config.resolve_gt_csv(gt_csv)
     if not gt_csv.is_file():
         raise FileNotFoundError(
             f"Missing {gt_csv}. Sync the Drive dataset or run "
@@ -51,10 +54,11 @@ def load_gt(gt_csv):
     return df
 
 
-def load_dataset_table(gt_csv, splits_csv):
-    """Join gt.csv with splits.csv -> DataFrame with image_path, latitude, longitude, split."""
-    gt_df = load_gt(gt_csv)
-    splits_csv = Path(splits_csv)
+def load_dataset_table(gt_csv=None, splits_csv=None):
+    """Join gt_extended.csv (or gt.csv) with splits.csv -> DataFrame with image_path, latitude, longitude, split (+ extra EXIF columns)."""
+    resolved_gt = config.resolve_gt_csv(gt_csv)
+    gt_df = load_gt(resolved_gt)
+    splits_csv = Path(splits_csv) if splits_csv is not None else config.SPLITS_CSV
     if not splits_csv.is_file():
         raise FileNotFoundError(
             f"Missing {splits_csv}. Run `python -m geolocator.data.prepare_dataset` to generate it."
@@ -78,9 +82,9 @@ def load_dataset_table(gt_csv, splits_csv):
     unassigned = gt_names - split_names
     orphaned = split_names - gt_names
     if unassigned:
-        print(f"Warning: {len(unassigned)} image(s) in gt.csv are not in {splits_csv.name} and will be skipped.")
+        print(f"Warning: {len(unassigned)} image(s) in {resolved_gt.name} are not in {splits_csv.name} and will be skipped.")
     if orphaned:
-        print(f"Warning: {len(orphaned)} image(s) in {splits_csv.name} are missing from gt.csv and will be skipped.")
+        print(f"Warning: {len(orphaned)} image(s) in {splits_csv.name} are missing from {resolved_gt.name} and will be skipped.")
 
     return gt_df.merge(splits_df[["image_name", "split"]], on="image_name", how="inner")
 

@@ -27,7 +27,8 @@ DOT_ALPHA = 0.6
 
 # ==================== Load CSV ====================
 
-def load_coordinates(gt_csv=GT_CSV, splits_csv=SPLITS_CSV):
+def load_coordinates(gt_csv=None, splits_csv=SPLITS_CSV):
+    gt_csv = config.resolve_gt_csv(gt_csv)
     if not gt_csv.is_file():
         raise FileNotFoundError(
             f"Missing {gt_csv}.\nRun `python -m geolocator.data.prepare_dataset` first."
@@ -37,9 +38,9 @@ def load_coordinates(gt_csv=GT_CSV, splits_csv=SPLITS_CSV):
     required = {"image_name", "Latitude", "Longitude"}
     missing = required - set(df.columns)
     if missing:
-        raise ValueError(f"Missing gt.csv columns: {', '.join(sorted(missing))}")
+        raise ValueError(f"Missing {gt_csv.name} columns: {', '.join(sorted(missing))}")
     if df.empty:
-        raise ValueError("gt.csv contains no images.")
+        raise ValueError(f"{gt_csv.name} contains no images.")
 
     df = df.rename(columns={"Latitude": "latitude", "Longitude": "longitude"})
     for column in ("longitude", "latitude"):
@@ -48,7 +49,7 @@ def load_coordinates(gt_csv=GT_CSV, splits_csv=SPLITS_CSV):
     valid = df["longitude"].between(-180, 180) & df["latitude"].between(-90, 90)
     if not valid.all():
         rows = (df.index[~valid] + 2).tolist()
-        raise ValueError(f"Invalid coordinates in gt.csv rows: {rows}")
+        raise ValueError(f"Invalid coordinates in {gt_csv.name} rows: {rows}")
 
     if splits_csv.is_file():
         splits_df = pd.read_csv(splits_csv)

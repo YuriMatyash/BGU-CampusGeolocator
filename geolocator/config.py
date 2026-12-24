@@ -37,5 +37,16 @@ DATASET_DIR = _path_from_env("DATASET_DIR", PROJECT_ROOT / "dataset")
 RAW_DATASET_DIR = _path_from_env("RAW_DATASET_DIR", PROJECT_ROOT / "raw_dataset")
 IMAGES_DIR = DATASET_DIR / "images"
 GT_CSV = DATASET_DIR / "gt.csv"
+GT_EXTENDED_CSV = DATASET_DIR / "gt_extended.csv"
 SPLITS_CSV = PROJECT_ROOT / "splits.csv"
 RUNS_DIR = PROJECT_ROOT / "runs"
+
+
+def resolve_gt_csv(gt_csv=None):
+    """Prefer gt_extended.csv when present alongside gt.csv, falling back to gt.csv."""
+    path = Path(gt_csv) if gt_csv is not None else GT_CSV
+    if path.name == "gt.csv":
+        extended = path.with_name("gt_extended.csv")
+        if extended.is_file():
+            return extended
+    return path

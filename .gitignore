@@ -5,6 +5,7 @@
 /dataset_*/
 /data/
 gt.csv
+gt_extended.csv
 coordinates.csv
 .drive_manifest.json
 !splits.csv

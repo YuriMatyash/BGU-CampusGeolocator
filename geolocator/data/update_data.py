@@ -84,7 +84,7 @@ def resolve_dataset_folder_id(session, folder_id, api_key):
     ).json()
     items = data.get("files", [])
     names = {item["name"].lower() for item in items}
-    if names & {"images", "gt.csv", "train", "test"}:
+    if names & {"images", "gt.csv", "gt_extended.csv", "train", "test"}:
         return folder_id
     for item in items:
         if item["mimeType"] == FOLDER_MIME and item["name"].lower() in ("dataset", "datasets"):
@@ -193,7 +193,7 @@ def update_data(dataset_dir=None, drive_url=None, api_key=None,
         remote = list_remote_files(session, folder_id, api_key)
         print(f"Found {len(remote)} files on Drive.")
 
-        official_remote = "gt.csv" in remote
+        official_remote = "gt.csv" in remote or "gt_extended.csv" in remote
         target_dir = Path(dataset_dir or (config.DATASET_DIR if official_remote else config.RAW_DATASET_DIR))
         target_dir.mkdir(parents=True, exist_ok=True)
         manifest = load_manifest(target_dir)
