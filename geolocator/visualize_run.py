@@ -27,7 +27,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from geolocator import config
-from geolocator.data.dataset import CampusDataset, load_dataset_table
+from geolocator.data.dataset import CampusDataset, ensure_image_cache, load_dataset_table
 from geolocator.evaluate import compute_gps_metrics, haversine_m
 from geolocator.strategies import build_strategy
 from geolocator.train import pick_device, seed_everything
@@ -234,9 +234,24 @@ def run_checkpoint_predictions(
 
     seed_everything(seed)
     df = load_dataset_table(config.resolve_gt_csv(), splits_path)
-    splits = {s: df[df["split"] == s].reset_index(drop=True) for s in ("train", "val", "test")}
-
     strategy = build_strategy(strategy_name, **strategy_args)
+
+    # Preserve exact split mode used when the checkpoint was trained
+    state = ckpt.get("strategy_state", {})
+    if isinstance(state, dict) and "split_mode" in state:
+        strategy.split_mode = state["split_mode"]
+        if "split_cell_m" in state:
+            strategy.split_cell_m = float(state["split_cell_m"])
+        if "val_per_cell" in state:
+            strategy.val_per_cell = int(state["val_per_cell"])
+    elif strategy_name == "BaseStrategy" and "split_mode" not in strategy_args:
+        strategy.split_mode = "random"
+
+    short_side = max(512, int(round(getattr(strategy, "image_size", 224) * 1.25)))
+    if (config.DATASET_DIR / f".cache_{short_side}").is_dir():
+        df = ensure_image_cache(df, short_side=short_side)
+
+    splits = {s: df[df["split"] == s].reset_index(drop=True) for s in ("train", "val", "test")}
     if len(splits["val"]) == 0:
         train_sub, val_sub = strategy.split_train_val(splits["train"])
         splits["train"] = train_sub.reset_index(drop=True)

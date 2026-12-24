@@ -27,7 +27,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from geolocator import config
-from geolocator.data.dataset import CampusDataset, load_dataset_table
+from geolocator.data.dataset import CampusDataset, ensure_image_cache, load_dataset_table
 from geolocator.data.prepare_dataset import prepare_dataset
 from geolocator.data.update_data import DriveSyncError, update_data
 from geolocator.evaluate import compute_gps_metrics
@@ -47,6 +47,7 @@ class TrainConfig:
     device: str = "auto"         # auto | cpu | cuda | mps
     splits_csv: str = ""         # empty -> repo root splits.csv
     skip_update: bool = False    # don't sync from Drive (offline work)
+    cache_images: bool = True    # cache pre-resized images in dataset/.cache_* for fast training
     test: bool = False           # evaluate on the test split only when explicitly requested
     max_batches: int = 0         # >0: cap batches per epoch (smoke testing)
     strategy_args: dict = field(default_factory=dict)
@@ -180,6 +181,10 @@ def prepare_data(cfg):
 
 
 def build_dataloaders(cfg, df, strategy):
+    if cfg.cache_images:
+        short_side = max(512, int(round(getattr(strategy, "image_size", 224) * 1.25)))
+        df = ensure_image_cache(df, short_side=short_side)
+
     splits = {s: df[df["split"] == s].reset_index(drop=True) for s in ("train", "val", "test")}
     if len(splits["val"]) == 0:
         train_sub, val_sub = strategy.split_train_val(splits["train"])
@@ -200,6 +205,7 @@ def build_dataloaders(cfg, df, strategy):
             shuffle=train,
             num_workers=cfg.num_workers,
             pin_memory=torch.cuda.is_available(),
+            persistent_workers=cfg.num_workers > 0,
             drop_last=train and len(ds) > cfg.batch_size,
         )
 
@@ -289,6 +295,8 @@ class MetricsLogger:
 def run_training(cfg):
     seed_everything(cfg.seed)
     device = pick_device(cfg.device)
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
 
     df = prepare_data(cfg)
     strategy = build_strategy(cfg.strategy, **cfg.strategy_args)

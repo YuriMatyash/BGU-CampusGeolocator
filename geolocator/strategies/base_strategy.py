@@ -5,7 +5,13 @@ import torch.nn as nn
 from torchvision import transforms
 import timm
 
-from geolocator.strategies import Strategy, register_strategy  
+from geolocator.strategies import Strategy, register_strategy
+from geolocator.strategies.utils import (
+    amp_autocast,
+    make_grad_scaler,
+    random_split_df,
+    spatial_group_split,
+)  
 
 
 
@@ -41,6 +47,10 @@ class BaseStrategy(Strategy):
         weight_decay: float = 1e-4,
         val_ratio: float = 0.15,
         val_seed: int = 42,
+        split_mode: str = "spatial",
+        split_cell_m: float = 5.0,
+        val_per_cell: int = 5,
+        use_amp: bool = True,
         **kwargs,
     ):
         self.backbone_name = backbone_name
@@ -50,6 +60,10 @@ class BaseStrategy(Strategy):
         self.weight_decay = float(weight_decay)
         self.val_ratio = float(val_ratio)
         self.val_seed = int(val_seed)
+        self.split_mode = str(split_mode)
+        self.split_cell_m = float(split_cell_m)
+        self.val_per_cell = int(val_per_cell)
+        self.use_amp = bool(use_amp)
         self.kwargs = kwargs
 
         # Initialized later in fit_metadata() and configure()
@@ -58,19 +72,17 @@ class BaseStrategy(Strategy):
         self.model = None
         self.criterion = None
         self.optimizer = None
+        self.scaler = None
 
     def split_train_val(self, train_df):
-        if self.val_ratio <= 0.0 or len(train_df) < 2:
-            return train_df, train_df.iloc[0:0]
-
-        n_val = min(len(train_df) - 1, max(1, int(round(len(train_df) * self.val_ratio))))
-        rng = np.random.default_rng(self.val_seed)
-        perm = rng.permutation(len(train_df))
-        val_idx = perm[:n_val]
-        train_idx = perm[n_val:]
-        return (
-            train_df.iloc[train_idx].reset_index(drop=True),
-            train_df.iloc[val_idx].reset_index(drop=True),
+        if self.split_mode == "random":
+            return random_split_df(train_df, val_ratio=self.val_ratio, seed=self.val_seed)
+        return spatial_group_split(
+            train_df,
+            val_ratio=self.val_ratio,
+            seed=self.val_seed,
+            cell_size_m=self.split_cell_m,
+            val_per_cell=self.val_per_cell,
         )
 
     def fit_metadata(self, train_df):
@@ -109,10 +121,11 @@ class BaseStrategy(Strategy):
             lr=self.lr,
             weight_decay=self.weight_decay,
         )
+        self.scaler = make_grad_scaler(enabled=self.use_amp and device.type == "cuda")
 
     def train_step(self, images, gps_targets, device) -> dict:
         self.model.train()
-        images = images.to(device)
+        images = images.to(device, non_blocking=True)
 
         mean = torch.as_tensor(self.coord_mean, dtype=torch.float64)
         std = torch.as_tensor(self.coord_std, dtype=torch.float64)
@@ -120,19 +133,28 @@ class BaseStrategy(Strategy):
             device=device, dtype=torch.float32
         )
 
-        self.optimizer.zero_grad()
-        norm_preds = self.model(images)
-        loss = self.criterion(norm_preds, norm_targets)
-        loss.backward()
-        self.optimizer.step()
+        self.optimizer.zero_grad(set_to_none=True)
+        amp_on = self.use_amp and device.type == "cuda"
+        with amp_autocast(device, enabled=amp_on):
+            norm_preds = self.model(images)
+            loss = self.criterion(norm_preds, norm_targets)
+
+        if self.scaler is not None and amp_on:
+            self.scaler.scale(loss).backward()
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
+        else:
+            loss.backward()
+            self.optimizer.step()
 
         return {"loss": float(loss.item())}
 
     def predict_batch(self, images, device) -> np.ndarray:
         self.model.eval()
-        images = images.to(device)
-        with torch.no_grad():
-            norm_preds = self.model(images).cpu().numpy().astype(np.float64)
+        images = images.to(device, non_blocking=True)
+        amp_on = self.use_amp and device.type == "cuda"
+        with torch.no_grad(), amp_autocast(device, enabled=amp_on):
+            norm_preds = self.model(images).float().cpu().numpy().astype(np.float64)
 
         gps_preds = norm_preds * self.coord_std + self.coord_mean
         return gps_preds.astype(np.float32)
@@ -141,6 +163,9 @@ class BaseStrategy(Strategy):
         return {
             "backbone_name": self.backbone_name,
             "image_size": self.image_size,
+            "split_mode": self.split_mode,
+            "split_cell_m": self.split_cell_m,
+            "val_per_cell": self.val_per_cell,
             "coord_mean": self.coord_mean.tolist() if self.coord_mean is not None else None,
             "coord_std": self.coord_std.tolist() if self.coord_std is not None else None,
             "model_state_dict": self.model.state_dict(),
@@ -149,6 +174,9 @@ class BaseStrategy(Strategy):
     def load_state_dict(self, state: dict):
         self.backbone_name = state.get("backbone_name", self.backbone_name)
         self.image_size = int(state.get("image_size", self.image_size))
+        self.split_mode = state.get("split_mode", self.split_mode)
+        self.split_cell_m = float(state.get("split_cell_m", self.split_cell_m))
+        self.val_per_cell = int(state.get("val_per_cell", self.val_per_cell))
         if state.get("coord_mean") is not None:
             self.coord_mean = np.asarray(state["coord_mean"], dtype=np.float64)
         if state.get("coord_std") is not None:
