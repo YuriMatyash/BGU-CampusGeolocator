@@ -106,3 +106,4 @@ class Strategy:
 
 # Import strategy modules so their @register_strategy decorators run.
 from geolocator.strategies import template  # noqa: E402,F401
+from geolocator.strategies import base_strategy  # noqa: E402,F401

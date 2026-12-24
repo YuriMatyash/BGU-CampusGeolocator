@@ -11,7 +11,7 @@ Flow:
   3. Instantiate the chosen `Strategy`, fit training-only metadata, build DataLoaders
   4. Run epoch loop, evaluate in meters (`mean_m`, `median_m`, `p90_m`, `acc_*`),
      log `metrics.csv`, save `last.pt` and `best.pt` under `runs/<timestamp>_<run_name>/`
-  5. Reload `best.pt` and report final `test` metrics in `test_metrics.json`
+  5. If `--test` is passed, reload `best.pt` and report final `test` metrics in `test_metrics.json`
 """
 import argparse
 import csv
@@ -47,6 +47,7 @@ class TrainConfig:
     device: str = "auto"         # auto | cpu | cuda | mps
     splits_csv: str = ""         # empty -> repo root splits.csv
     skip_update: bool = False    # don't sync from Drive (offline work)
+    test: bool = False           # evaluate on the test split only when explicitly requested
     max_batches: int = 0         # >0: cap batches per epoch (smoke testing)
     strategy_args: dict = field(default_factory=dict)
 
@@ -205,7 +206,7 @@ def build_dataloaders(cfg, df, strategy):
     loaders = {"train": make_loader(splits["train"], train_tf, True)}
     if len(splits["val"]):
         loaders["val"] = make_loader(splits["val"], eval_tf, False)
-    if len(splits["test"]):
+    if cfg.test and len(splits["test"]):
         loaders["test"] = make_loader(splits["test"], eval_tf, False)
     print("Split sizes: " + ", ".join(f"{k}={len(v.dataset)}" for k, v in loaders.items()))
     return loaders
@@ -323,7 +324,7 @@ def run_training(cfg):
     finally:
         logger.close()
 
-    if "test" in loaders and (run_dir / "best.pt").is_file():
+    if cfg.test and "test" in loaders and (run_dir / "best.pt").is_file():
         ckpt = torch.load(run_dir / "best.pt", map_location=device)
         strategy.load_state_dict(ckpt["strategy_state"])
         test = evaluate_split(strategy, loaders["test"], device, cfg.max_batches)

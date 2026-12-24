@@ -7,3 +7,4 @@ folium
 requests
 torch
 torchvision
+timm
