@@ -1,0 +1,39 @@
+BGU Campus Geolocator — Research & Experiment Notes
+===================================================
+
+[Experiment 02] Honest Spatial-Split Baseline: ResNet-34 + MLP (Isotropic Meters & 4:3 Portrait)
+------------------------------------------------------------------------------------------------
+Run ID: 20261224_190410_resnet34_baseline_experiment2
+Setup : Same `BaseStrategy` architecture (`resnet34` pretrained + 256-unit MLP regression head),
+        upgraded data & optimization pipeline:
+        - Leak-free 5m x 5m spatial group validation split (`train = 1047`, `val = 60`:
+          12 unseen spots x 5 compass-diverse photos each; 32 Day / 28 Night).
+        - Spot-balanced `WeightedRandomSampler` in `train` (capped at 8 effective samples per 5x5m cell).
+        - Isotropic local-meter targets `(north_m, east_m) / meter_scale` (1 m North == 1 m East).
+        - Native 4:3 vertical portrait input (`320x240`), SmoothL1Loss (beta=0.2), CosineAnnealingLR,
+          CUDA AMP (FP16) + local 512px image cache. Test set strictly untouched (`--test` off).
+        - Strict image-only input verified: model receives pure RGB tensors with zero EXIF metadata.
+
+Results (Best Checkpoint @ Epoch 18):
+- Validation (All, n=60)   : mean = 34.1 m | median = 28.8 m | p90 = 64.5 m | acc@10m = 6.7% | acc@25m = 31.7% (40.0% @ ep 20)
+- Validation (Day, n=32)   : mean = 39.4 m | median = 30.9 m | p90 = 73.8 m | acc@10m = 6.2% | acc@25m = 25.0%
+- Validation (Night, n=28) : mean = 28.2 m | median = 28.3 m | p90 = 49.2 m | acc@10m = 3.6% | acc@25m = 42.9%
+- Runtime                  : ~8.0 s/epoch after one-time cache (~12x speedup vs. ~95 s/epoch in Exp 01).
+
+Conclusions & Key Findings:
+1. Validation Benchmark Now Reflects True Unseen-Spot Generalization:
+   Eliminating multi-angle spot leakage moved validation error from Exp 01's overly optimistic 21.4 m
+   to 34.1 m (median 28.8 m) — closely matching Exp 01's true held-out test difficulty (31.9 m mean /
+   26.2 m median) while retaining 90% of training data (1,047 images) and strictly isolating `test`.
+2. Direct-Regression & ResNet-34 Ceiling Reached:
+   `train_loss` dropped smoothly (0.380 -> 0.064), while unseen-spot `val_mean_m` plateaued around
+   34–35 m from epoch 8 onward. A small CNN (`resnet34`) paired with a unimodal direct-regression head
+   tends to predict spatial averages between visually similar brutalist concrete buildings/paths rather
+   than committing to a valid campus walkway or matching fine architectural details.
+
+Recommendations for Next Strategy (Beyond Baseline):
+- Replace `resnet34` with a stronger modern vision backbone (`DINOv2` / `ConvNeXt` / `EVA-02`) better
+  suited for fine-grained place recognition and brutalist architecture textures.
+- Move beyond unimodal direct regression to **Embedding Retrieval (k-NN / soft-attention over training
+  gallery)** or **Spatial Cell/Cluster Classification + Local Offset**, preventing out-of-distribution
+  "averaged" predictions between two plausible locations.

@@ -49,6 +49,11 @@ class Strategy:
         spatial grid cells, or retrieval gallery metadata).
         """
 
+    def build_train_sampler(self, train_df):
+        """Optional hook returning a PyTorch `Sampler` for the `train` DataLoader
+        (or `None` to use standard uniform shuffling)."""
+        return None
+
     def build_transform(self, train: bool):
         """Return a callable `PIL.Image (RGB) -> Tensor` for DataLoader."""
         raise NotImplementedError("Implement build_transform(train) in your Strategy.")

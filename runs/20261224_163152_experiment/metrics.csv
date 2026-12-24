@@ -1,0 +1,2 @@
+epoch,train_loss,val_mean_m,val_median_m,val_p90_m,val_acc_5m,val_acc_10m,val_acc_25m,time_s
+1,0.44070398807525635,80.37225452785238,84.10189426468268,128.84757800945502,0.0,0.0,0.109375,43.0

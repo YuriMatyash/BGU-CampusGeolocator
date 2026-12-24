@@ -1,0 +1,52 @@
+BGU Campus Geolocator — Research & Experiment Notes
+===================================================
+
+[Experiment 01] Baseline: ResNet-34 + MLP Direct Regression
+-----------------------------------------------------------
+Run ID: 20261224_163927_resnet34_baseline
+Setup : timm `resnet34` (pretrained) + MLP head (512 -> 256 -> ReLU -> Dropout 0.2 -> 2),
+        224x224 input, Z-score normalized [lat, lon], SmoothL1Loss, AdamW (lr=1e-4, wd=1e-4),
+        20 epochs, batch_size=32, naive 85/15 random train/val split.
+
+Results (Best Checkpoint @ Epoch 17):
+- Validation : mean = 21.4 m | median = 18.0 m | p90 = 39.5 m | acc@5m = 8.0% | acc@10m = 24.6% | acc@25m = 64.0%
+- Test       : mean = 31.9 m | median = 26.2 m | p90 = 56.9 m | acc@5m = 2.4% | acc@10m = 8.3%  | acc@25m = 47.8%
+- Runtime    : ~95 s/epoch (~32 min total on CUDA).
+
+Conclusions & Key Findings:
+1. Overall Baseline Performance:
+   As expected for a simple 224x224 direct-regression baseline, overall error (~21.4 m val / ~31.9 m test)
+   is a solid starting point but far from the ~5 m GPS noise floor. Direct regression tends to predict
+   the spatial average when two campus areas look visually similar.
+2. Standing-Spot Leakage & Spot-Density Imbalance (Val and Train):
+   While inspecting the interactive campus error map on images where the network predicted very accurately
+   (0.8 m – 5 m error), we discovered significant spatial overlap between `train` and `val`. Many photos
+   were captured in multi-angle bursts from identical standing spots (20 to 70 images at the exact same
+   GPS coordinate, e.g., `night_spot10` with 70 images vs. 4–8 images at sparser spots). A naive random
+   split placed most photos of a spot in `train` and the rest in `val`, making `val` artificially
+   optimistic (21.4 m vs. 31.9 m on `test`) and giving 70-photo spots up to 14x more weight. Moreover,
+   balancing `val` alone is not enough: inside `train`, dense 35–70 photo spots still dominate gradient
+   updates up to 10–14x over sparser campus locations unless training sampling is also spot-balanced.
+3. Test-Set Overfitting Risk:
+   Running `test` evaluation at the end of every experiment risks human-in-the-loop overfitting to the
+   test split across multiple architecture iterations.
+4. Optimization & Throughput Bottlenecks:
+   Validation error plateaued and oscillated slightly around epochs 17–20 due to a constant learning rate.
+   Epoch time (~95 s) was bottlenecked by decoding 12+ MP smartphone JPEGs every epoch and respawning
+   DataLoader workers on Windows.
+5. Anisotropic Coordinate Scaling Distortion (3:1 Rectangular Campus):
+   The mapped campus area spans ~275 m East-West (`Longitude`) vs. only ~87 m North-South (`Latitude`) —
+   roughly a 3:1 aspect ratio. Independent per-axis Z-score standardization divided longitude by a ~3x
+   larger standard deviation than latitude, weighting 1 meter of East-West error ~3x less than 1 meter of
+   North-South error in the loss (explaining why the largest 50–79 m baseline errors occurred primarily
+   along the East-West axis). Additionally, forcing 4:3 portrait photos into a 1:1 (224x224) square
+   distorted vertical building proportions.
+
+Recommendations & Action Items for Experiment 02 (Upgraded Baseline):
+- Smart Spatial Validation Split + Spot-Balanced Training: Hold out entire 5m x 5m cells for `val`
+  (evaluating on exactly 5 compass-diverse images per `val` cell) AND cap per-cell sampling weight in
+  `train` via a spatial `WeightedRandomSampler` so dense burst spots do not dominate training.
+- Isotropic True-Meter Targets: Convert `[lat, lon]` to local `(north_m, east_m)` meters around campus
+  center and scale both axes by a single scalar meter radius so 1 m North == 1 m East in the loss.
+- Preserve 4:3 Portrait Aspect Ratio: Resize to 4:3 portrait (`320x240`) instead of `224x224` square.
+- Cosine Annealing LR Scheduler + Fast Cached AMP Pipeline + Strict `--test` Isolation.

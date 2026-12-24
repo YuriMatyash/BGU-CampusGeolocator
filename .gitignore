@@ -25,6 +25,8 @@ coordinates.csv
 *.tar
 *.tar.gz
 !docs/**
+!runs/**/*.png
+!runs/**/*.PNG
 
 # Local untracked PDFs
 Final Instructions.pdf
@@ -50,7 +52,6 @@ env/
 *.onnx
 *.safetensors
 checkpoints/
-runs/
 outputs/
 wandb/
 lightning_logs/

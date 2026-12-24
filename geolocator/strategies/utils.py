@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import numpy as np
 import pandas as pd
 import torch
+from torch.utils.data import WeightedRandomSampler
 
 EARTH_RADIUS_M = 6_371_000.0
 
@@ -112,6 +113,43 @@ def spatial_group_split(
         train_df.iloc[train_keep_mask].reset_index(drop=True),
         train_df.iloc[val_indices].reset_index(drop=True),
     )
+
+
+def build_spatial_train_sampler(
+    train_df: pd.DataFrame,
+    cell_size_m: float = 5.0,
+    max_effective_per_cell: float = 8.0,
+) -> WeightedRandomSampler:
+    """Build a `WeightedRandomSampler` that caps dense multi-shot standing spots in `train`.
+
+    Cells with `<= max_effective_per_cell` images keep weight `1.0` per image, while
+    dense burst cells (e.g. 35–70 shots at one spot) are down-weighted to
+    `max_effective_per_cell / cell_count` so no single spot dominates gradient updates.
+    """
+    lats = train_df["latitude"].to_numpy(dtype=np.float64)
+    lons = train_df["longitude"].to_numpy(dtype=np.float64)
+    lat0 = float(np.mean(lats))
+    min_lat = float(np.min(lats))
+    min_lon = float(np.min(lons))
+
+    east_m = EARTH_RADIUS_M * np.radians(lons - min_lon) * np.cos(np.radians(lat0))
+    north_m = EARTH_RADIUS_M * np.radians(lats - min_lat)
+
+    cell_size = max(float(cell_size_m), 1.0)
+    gx = np.floor(east_m / cell_size).astype(np.int64)
+    gy = np.floor(north_m / cell_size).astype(np.int64)
+
+    keys = list(zip(gx.tolist(), gy.tolist()))
+    counts: dict[tuple[int, int], int] = {}
+    for k in keys:
+        counts[k] = counts.get(k, 0) + 1
+
+    cap = max(float(max_effective_per_cell), 1.0)
+    weights = torch.tensor(
+        [min(1.0, cap / float(counts[k])) for k in keys],
+        dtype=torch.double,
+    )
+    return WeightedRandomSampler(weights=weights, num_samples=len(train_df), replacement=True)
 
 
 def make_grad_scaler(enabled: bool):

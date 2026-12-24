@@ -1,0 +1,15 @@
+{
+  "run_name": "resnet34_baseline_experiment2",
+  "strategy": "BaseStrategy",
+  "batch_size": 32,
+  "epochs": 20,
+  "num_workers": 2,
+  "seed": 42,
+  "device": "auto",
+  "splits_csv": "",
+  "skip_update": true,
+  "cache_images": true,
+  "test": false,
+  "max_batches": 0,
+  "strategy_args": {}
+}

@@ -199,10 +199,12 @@ def build_dataloaders(cfg, df, strategy):
 
     def make_loader(split_df, transform, train):
         ds = CampusDataset(split_df, transform=transform)
+        sampler = strategy.build_train_sampler(split_df) if train else None
         return DataLoader(
             ds,
             batch_size=cfg.batch_size,
-            shuffle=train,
+            shuffle=(train and sampler is None),
+            sampler=sampler,
             num_workers=cfg.num_workers,
             pin_memory=torch.cuda.is_available(),
             persistent_workers=cfg.num_workers > 0,
@@ -300,6 +302,7 @@ def run_training(cfg):
 
     df = prepare_data(cfg)
     strategy = build_strategy(cfg.strategy, **cfg.strategy_args)
+    strategy.total_epochs = cfg.epochs
     loaders = build_dataloaders(cfg, df, strategy)
     strategy.configure(device)
 
