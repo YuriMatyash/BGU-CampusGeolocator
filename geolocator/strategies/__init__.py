@@ -112,3 +112,8 @@ class Strategy:
 # Import strategy modules so their @register_strategy decorators run.
 from geolocator.strategies import template  # noqa: E402,F401
 from geolocator.strategies import base_strategy  # noqa: E402,F401
+from geolocator.strategies import landmark_geo_strategy_experiment3  # noqa: E402,F401
+from geolocator.strategies import landmark_geo_v2_nohf_experiment4  # noqa: E402,F401
+from geolocator.strategies import landmark_geo_v3_experiment5  # noqa: E402,F401
+from geolocator.strategies import landmark_geo_v4_experiment6  # noqa: E402,F401
+from geolocator.strategies import landmark_geo_v5_experiment7  # noqa: E402,F401

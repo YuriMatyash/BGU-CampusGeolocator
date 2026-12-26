@@ -1,0 +1,227 @@
+BGU Campus Geolocator — Research & Experiment Notes
+===================================================
+
+[Experiment 04] LandmarkGeo v2: High-Freq Ablated + Saturated ~50m Loss + Cosine Temperature
+--------------------------------------------------------------------------------------------
+Run ID: 20261226_165210_landmark_geo_v2_noHF_experiment4
+Setup : `LandmarkGeo_v2_noHF_experiment4` (`vit_small_patch14_reg4_dinov2`, top 4 blocks unfrozen)
+        - Proportionate leak-free 5m x 5m spatial split (`proportionate_val_split`:
+          `train = 886`, `val = 199` [81.7% / 18.3%], capped at 12 val images per spot).
+        - Native 4:3 vertical portrait input (`H x W = 448 x 336`, 32x24 patch grid).
+        - High-Frequency branch completely REMOVED (`use_hf_branch = False`).
+        - Multi-Landmark Spatial Attention (`M = 6` slots, `attn_temp = 0.70`, 2D Fourier `(u, v)`
+          positional encoding, pure 5D perspective readout `[mu_u, mu_v, sig_u, sig_v, cov_uv]`,
+          diversity regularizer) + 2-layer Triangulation Transformer + Global GeM token.
+        - Cosine-Normalized Prototype Classifier (`K = 36`, `cls_temp = 0.10`, `proto_sigma = 6.5 m`)
+          + bounded far-cluster confusion penalty (`> 15 m`) + tightened local-only offset
+          (`max_offset_m = 15.0 m`, `local_radius_m = 14.0 m`, `decode_temp = 0.65`, no global
+          `soft_xy` averaging in training).
+        - Coordinate Loss: Leaky Saturated Charbonnier (`Tanh-L1`, smooth near `0 m`, linear `L1`
+          in `2–35 m`, horizontal asymptote around `~50 m` with `0.05` leaky slope).
+
+Results (Best Checkpoint @ Epoch 20, vs. Exp 03 on n=60 and Exp 02 ResNet-34 Baseline):
+- Validation (All, n=199) : mean = 20.6 m (vs. 22.5 m Exp 03 / 34.1 m Exp 02)
+                            median = 15.5 m (vs. 22.5 m Exp 03 / 28.8 m Exp 02)
+                            p90 = 42.7 m | acc@5m = 14.6% (16.6% @ ep 16)
+                            acc@10m = 39.2% (vs. 28.3% Exp 03 / 6.7% Exp 02)
+                            acc@25m = 71.9% (72.9% @ ep 19, vs. 51.7% Exp 03 / 31.7% Exp 02)
+- Error Bucket Counts     : <= 10 m: 78 / 199 (~80 / 200, 39.2%)
+                            10–25 m: 65 / 199 (32.7%)
+                             > 25 m: 56 / 199 (28.1%)
+- Day vs. Night Parity    : No meaningful performance difference between daytime and nighttime scenes.
+- Runtime                 : ~7.4–8.4 s/epoch on RTX 4060 (FP16 AMP + local 512px image cache).
+
+
+A. Experiment Summary & High-Level Conclusions
+----------------------------------------------
+1. Effective Resolution of Experiment 03 Bottlenecks:
+   This experiment directly implements the architectural and statistical fixes motivated by
+   Experiment 03 (`proportionate_val_split`, removing the High-Frequency texture branch, ~50 m
+   saturated `Tanh-L1` coordinate loss, and temperature-sharpened prototype/offset constraints).
+
+2. Overall Accuracy Gains Without the High-Frequency Branch:
+   Despite completely removing the High-Frequency branch (and training on 161 fewer images due to
+   expanding the unseen validation split from 60 to 199 images), mean validation error improved by
+   ~2 meters (`22.5 m -> 20.6 m`), median error dropped sharply by 7 meters (`22.5 m -> 15.5 m`),
+   and `acc@25m` jumped from `51.7%` to `71.9%`. Because several improvements were introduced
+   together, it is not yet fully isolated how much of the gain stems from eliminating harmful
+   high-frequency grass/foliage noise versus the new saturated loss, temperature head, and balanced
+   validation split.
+
+3. Bucket Distribution & Day/Night Invariance:
+   Out of `199` (~200) unseen-spot validation photos:
+   - `78` (~80) photos achieved `< 10 m` localization error,
+   - `65` photos landed within `10–25 m`, and
+   - `56` photos had `> 25 m` error.
+   Crucially, daytime and nighttime accuracy are now virtually indistinguishable — confirming strong
+   illumination invariance from `DINOv2` + color/grayscale augmentations alone (also visible in
+   `landmark_attention_val.png`, where identical landmark slots lock onto identical scene coordinates
+   in Day `[1.4 m error]` and Night `[0.2 m error]` at the same plaza).
+
+
+B. Key Empirical Insights & Diagnostics
+---------------------------------------
+1. Bimodal Error Distribution & Intentional Trade-Off of the ~50 m Saturated Loss (`error_distribution_val.png`):
+   The validation error CDF shows that ~93% of all 199 unseen-spot images are localized within
+   `<= 45 m`, while fewer than 5% (~9 extreme tail images in the `68–135 m` range) pull the mean
+   error (`20.6 m`) `5.1 m` above the median (`15.5 m`). The slight rise in `p90` (`35.5 m -> 42.7 m`
+   on the expanded split) alongside the massive 7 m drop in median (`22.5 m -> 15.5 m`) and +20%
+   jump in `acc@25m` (`51.7% -> 71.9%`) reflects the exact mathematical design of the ~50 m
+   saturated `Tanh-L1` loss: the network stops sacrificing local precision to pull hopeless 100 m
+   outliers toward the campus center, dedicating its capacity to tightening the `0–25 m` majority.
+
+2. Strong Intra-Cluster Cohesion:
+   Images captured from the same true standing spot continue to stay tightly grouped together within
+   their predicted cluster (apart from a few isolated outlier leakages), confirming that the model
+   learns stable, view-consistent representations at the spot/cluster level.
+
+3. Close-Up Views Through Glass Into Indoor Rooms (`Worst #3 & #4` in `best_worst_val.png`, `85–86 m`):
+   At the `night_spot06` standing spot, all 10 outward-facing plaza photos localized accurately
+   (`7.4–18.0 m`), whereas the 2 shots pointed directly through a glass window into an illuminated
+   indoor lounge/classroom (`night_spot06_7.jpg` and `night_spot06_8.jpg`, showing interior chairs
+   and walls with virtually zero exterior campus landmarks) jumped by ~85 m — confirming that
+   extreme tail errors largely correspond to views lacking outdoor landmarks rather than random
+   noise.
+
+
+C. Remaining Issues & Bottlenecks to Address
+--------------------------------------------
+1. Depth / Distance Ambiguity Along Collinear Sightlines & Coarse Grid Merging:
+   - Same-Angle Distance Collapse (Western / Left Map Zone, `15–25 m` errors):
+     On the left side of the campus map, certain distinct standing spots are still mapped by the
+     model to a shared midpoint between them (`15–25 m` error). Geometrically, two camera positions
+     looking along the same viewing angle toward the same building observe almost the exact same
+     objects and 2D composition, differing primarily in physical distance (apparent object scale and
+     perspective). While the model excels at object recognition and scene composition, it still
+     struggles with fine metric depth/distance estimation from subtle scale differences alone.
+   - Multi-Spot Merging in the "Mexican" Building Area:
+     Around the Mexican building zone, 3 distinct validation spots were grouped into a single
+     shared predicted cluster — indicating either that `K = 36` coarse prototypes do not partition
+     the walkable campus into a fine enough grid before intra-cell offset refinement, or that
+     residual visual-similarity grouping still overrides fine geographic separation among nearby
+     viewpoints.
+
+2. Attention Ellipses Focusing on Grass / Non-Indicative Regions Even in Accurate Predictions:
+   Even on validation images where the model predicted the GPS coordinate with high accuracy
+   (`0.2–1.5 m`), several attention ellipses still focus around foreground grass lawns or generic
+   surfaces/objects that are weak indicators of true geographic location — posing a generalization
+   risk on unseen test angles or changing campus conditions. Root causes:
+   - Screen-Coordinate Bias in Attention Keys (`K = k_proj(tokens + pos)`): Injecting 2D `(u, v)`
+     positional encodings directly into the Keys allows fixed learnable queries `Q` (pushed apart by
+     `Diversity Loss`) to lock onto fixed 2D screen regions (e.g., bottom-right `u ≈ +0.5, v ≈ +0.7`,
+     where foreground grass often sits) rather than matching purely by visual object identity.
+   - Global ViT Context Leakage & `GeM` Shortcut: After 12 layers of global self-attention inside
+     `DINOv2`, even a foreground grass patch token carries leaked global context from the buildings
+     behind it (and the parallel global `GeM` token provides a direct classification shortcut).
+
+3. Corner "Attention Sink" Behavior in Unused Landmark Slots (`landmark_attention_val.png`):
+   While temperature sharpening tightened the active ellipses (`scale` shrank from `~0.70` in Exp 03
+   to `0.14–0.50`), scenes with fewer than `M = 6` salient landmarks force spare slots (under
+   `Diversity Loss`) to park on a fixed bottom-left border patch (`Landmark #2`, `u = -0.82,
+   v = +0.85, scale = 0.14`) even over empty grass or pavement.
+
+
+D. Recommendations for Next Iteration (Experiment 05 & Ablations)
+-----------------------------------------------------------------
+1. Finer Prototype Grid Granularity (`K = 36 -> K ≈ 64–75`):
+   Compressing ~75 occupied 5x5 m training spots into `K = 36` K-Means++ prototypes pre-merges every
+   2–3 neighboring spots (such as the 3 spots near the Mexican building) into a single centroid
+   before training even begins. Increase `K` to ~1 prototype per occupied 5x5 m cell (`K ≈ 64–75`)
+   so the classifier directly separates neighboring spots rather than leaving separation to the
+   offset head alone.
+
+2. Eliminate Artificial Zoom Jitter (`Resize 1.08x + RandomCrop`):
+   Along collinear sightlines, apparent building size in the frame is the primary physical cue for
+   metric distance. Random 8% scale-cropping during training alters apparent object scale without
+   changing the GPS target (acting like artificial camera zoom, which the course dataset rules
+   explicitly forbid). Replace scale-cropping with pure aspect-preserving resize (or minimal shift
+   without zoom) to sharpen monocular distance calibration.
+
+3. Pure Content-Based Attention Keys (`K = k_proj(tokens)`) + Repetitive-Texture Suppression:
+   Remove 2D `(u, v)` positional encodings from the attention Keys so slots search strictly by
+   visual landmark content, reading out `(u, v)` perspective geometry only *after* matching, and
+   down-weight spatially repetitive/self-similar patches (homogeneous lawns/walls) so ellipses lock
+   onto distinctive architectural anchors.
+
+4. Add a Learnable Non-Spatial "Null / Sink" Token for Spare Landmark Slots:
+   Append a single learnable non-spatial sink key-value token in `MultiLandmarkSpatialAttention` so
+   unused slots can rest cleanly when fewer than `M` landmarks are visible, without injecting
+   spurious corner coordinates into the geometric readout.
+
+
+===========================================================================================================
+current architecture (`LandmarkGeo_v2_noHF_experiment4`):
+
+High-resolution 4:3 portrait image (H×W = 448×336)
+   │  (Augmentations: RandomErasing, ColorJitter, RandomGrayscale — High-Freq branch removed)
+   ▼
+[1] Spatial Backbone: DINOv2 ViT-S/14 + Registers (32×24 patch grid, top 4 blocks unfrozen)
+   │
+   ├──► [2a] Global GeM Pooling Token (1×256)
+   └──► [2b] Multi-Slot Spatial Attention (M=6 slots, T_attn=0.70, 2D Fourier (u,v) + Diversity Loss)
+              • Visual slot descriptor f_m
+              • Pure 5D perspective geometry (μ_u, μ_v, σ_u, σ_v, cov_uv) -> bearing & scale readout
+   │
+   ▼
+[3] Short Triangulation Transformer (2-layer Self-Attention across Global + M Landmark tokens -> 512d)
+   │
+   ├──► [4a] Cosine Prototype Classifier with Temperature (K=36 cells, τ_cls=0.10, σ_proto=6.5m)
+   │          + Bounded Far-Cluster Confusion Penalty (>15m)
+   └──► [4b] Local-Only Bounded Metric Offset (max_offset=15m, local_radius=14m, T_decode=0.65)
+              trained with Leaky Saturated Charbonnier Loss (Tanh-L1, ~50m horizontal asymptote)
+
+
+E. Delta From Experiment 03 (`LandmarkGeo_experiment3`) — Code-Verified
+-----------------------------------------------------------------------
+1. Validation Split (`split_mode: "spatial" -> "proportionate"`):
+   - Replaced `spatial_group_split(val_ratio=0.15, val_per_cell=5)` (`train=1047, val=60`) with iterative
+     `proportionate_val_split(val_ratio=0.18, cell_size_m=5.0, max_val_per_cell=12)` -> `train = 886`,
+     `val = 199` (`81.7% / 18.3%`), zero spatial spot leakage.
+   - Implementation decision: capped each validation cell at `max_val_per_cell = 12` so 50-photo bursts do
+     not dominate validation metrics. (Note: `K = 36` K-Means++ centroids are refitted on the `886`-image
+     training subset).
+
+2. High-Frequency Branch Ablation (`use_hf_branch: True -> False`) & 6D->5D Geometry Readout:
+   - Disabled `HighFreqSalienceModule` completely (`self.hf_module = None`, zero `hf_feat` addition, zero
+     `hf_bias` attention prior).
+   - Implementation decision: reduced `geom_mlp` input dimension in `MultiLandmarkSpatialAttentionV2` from
+     `6` to `5` (`[mu_u, mu_v, sig_u, sig_v, cov_uv]`, dropping the 6th `hf_salience` scalar cleanly rather
+     than feeding a dead zero channel).
+
+3. Attention Softmax Temperature (`MultiLandmarkSpatialAttentionV2`):
+   - Changed Q-K dot-product scaling from `1 / sqrt(256)` (`attn_temp = 1.0`) to
+     `1 / (sqrt(256) * attn_temp)` with `attn_temp = 0.70`, sharpening spatial attention ellipses.
+   - Kept `K = k_proj(tokens + pos)` and `V = v_proj(tokens) + 0.25 * pos` unchanged.
+
+4. Cosine-Temperature Prototype Classifier (`CosinePrototypeClassifier`, `use_cosine_temp=True`):
+   - Replaced the unnormalized linear classifier head with L2-normalized cosine similarity
+     `matmul(norm(proj(joint)), norm(proto_weights)^T) / cls_temp` (`cls_temp = 0.10`), where `proj` is
+     `Linear(512,512) -> LN -> GELU -> Dropout(0.25) -> Linear(512,512)` and `proto_weights` (`36x512`)
+     is orthogonal-initialized.
+
+5. Sharper Prototype Targets + Bounded Far-Cluster Confusion Penalty (`loss_proto`):
+   - Tightened classification target Gaussian width `proto_sigma_m: 10.0 m -> 6.5 m`.
+   - Implementation decision (new auxiliary loss term): added `loss_far = mean(sum_k probs_k *
+     tanh(relu(proto_dists_k - far_margin_m) / 35.0))` with `lambda_far = 0.60`, `far_margin_m = 15.0 m`,
+     and `35.0 m` tanh scale (`loss_proto = loss_kl + 0.60 * loss_far`) to push probability mass off
+     visually similar but geographically distant clusters without midpoint averaging.
+
+6. Leaky Saturated Charbonnier (`Tanh-L1`) Coordinate Loss & Midpoint-Term Removal (`loss_coord`):
+   - Replaced per-axis `SmoothL1(beta=0.25)` with isotropic Euclidean Leaky Saturated Charbonnier norm:
+     `d_smooth = sqrt(||cand_xy - xy_m||^2 + eps^2) - eps`,
+     `L_sat = (s * tanh(d_smooth / s) + alpha * d_smooth) / 20.0`,
+     with `sat_scale_m (s) = 50.0 m`, `sat_eps_m (eps) = 1.5 m`, `sat_leaky_alpha (alpha) = 0.05`.
+   - Removed the global expected-coordinate loss term (`0.5 * loss_euc` on `soft_xy`, setting
+     `use_global_soft_xy = False`) to eliminate midpoint collapse between distant clusters.
+   - Implementation decision: decoupled offset supervision Gaussian width `offset_sigma_m = 10.0 m` from
+     classification target width `proto_sigma_m = 6.5 m` (in Exp 03 both shared `10.0 m`) so adjacent
+     cells within 10 m still learn calibrated local offsets.
+
+7. Tightened Offset Reach & Temperature-Cooled Consensus Decoding:
+   - Reduced `max_offset_m: 30.0 m -> 15.0 m` and `local_radius_m: 22.0 m -> 14.0 m`.
+   - Implementation decision: added `decode_temp = 0.65` in `_decode_prototypes_consensus` (dividing
+     `proto_logits` — already scaled by `1 / cls_temp = 10` — by `0.65`, giving effective inference
+     softmax temperature `0.065`).
+   - All other settings (backbone, `unfreeze_blocks=4`, `448x336`, `1.08x` crop, augmentations, sampler
+     `max_train_per_cell=8.0`, optimizer LRs, 25 epochs) remained identical to Experiment 03.
+

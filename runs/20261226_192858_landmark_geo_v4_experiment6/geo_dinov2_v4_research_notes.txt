@@ -1,0 +1,172 @@
+BGU Campus Geolocator — Research & Experiment Notes
+===================================================
+
+[Experiment 06] LandmarkGeo v4: Peak-Pair Consensus + Symmetric Cell Sampler (3.5x) + Multi-Layer DINOv2
+--------------------------------------------------------------------------------------------------------
+Run ID: 20261226_192858_landmark_geo_v4_experiment6
+Setup : `LandmarkGeo_v4_experiment6` (`vit_small_patch14_reg4_dinov2`, top 4 blocks unfrozen)
+        - Identical `proportionate_val_split` benchmark as Exp 04 & Exp 05 (`train = 886`, `val = 199`
+          [81.7% / 18.3%], zero spatial spot leakage).
+        - [D.1] Peak-Pair Bounded-Degree Consensus Decoding (`consensus_mode = "peak_pair"`,
+          `consensus_pair_sigma_m = 7.5 m`, `local_radius_m = 11.0 m`): replaces unnormalized neighbor
+          summation `probs @ adj.T` with `S_k = p_k + max_{j != k, d <= R} (w_{kj} * p_j)`.
+        - [D.2] Symmetric Cell-Balanced Training Sampler (`max_upsample_per_cell = 3.5`,
+          `max_train_per_cell = 8.0`): up-weights sparse 1–2 photo cells up to `3.5x` per epoch alongside
+          capping dense multi-shot bursts down to `8.0 / cell_count`.
+        - [D.3] Multi-Layer DINOv2 Feature Fusion (`use_multilayer = True`): concatenates LayerNorm-aligned
+          intermediate patch tokens (`Block 8`, `blocks[-4]`) with final `Block 11` tokens (`768 -> 256`
+          in `spatial_proj`).
+        - All other architectural and loss hyperparameters kept identical to Experiment 05 (`K ≈ 75` fine
+          prototypes, `1.00x` zoom-free scale, pure content-keyed attention + Null Sink token, Leaky
+          Saturated Charbonnier loss).
+
+Results (on identical `n = 199` validation split vs. Exp 05 `LandmarkGeo_v3_experiment5`):
+- Best Mean Checkpoint (@ Epoch 20, `best.pt`):
+  mean = 21.7 m (vs. 20.8 m Exp 05 / 20.6 m Exp 04 — +0.9 m regression)
+  median = 19.1 m (vs. 14.6 m Exp 05 / 15.5 m Exp 04 — +4.5 m regression in fine localization!)
+  p90 = 44.1 m (43.6 m @ ep 12, vs. 42.6 m Exp 05) | acc@5m = 11.6% (vs. 16.6% Exp 05)
+  acc@10m = 34.7% (69/199 images, vs. 41.7% / 83/199 Exp 05) | acc@25m = 68.3% (vs. 75.4% @ ep 20 Exp 05)
+- Sharpest Median Checkpoint (@ Epoch 9):
+  mean = 22.3 m | median = 15.3 m | p90 = 53.1 m | acc@5m = 10.1% | acc@10m = 38.7% | acc@25m = 72.4%
+- Maximum Outlier Error Across All 199 Val Images:
+  max = 122.9 m (`n10_1.jpg`) — down from 197.7 m in Exp 05 (-74.8 m reduction in worst-case error!).
+- Runtime: ~7.3 s/epoch on RTX 4060 (FP16 AMP + local 512px image cache).
+
+
+A. What Worked — Elimination of the ~198 m East-to-West Outlier & Eastern Tail Recovery
+---------------------------------------------------------------------------------------
+1. Bounded-Degree `peak_pair` Decoding Fixed the Western Density Magnet:
+   Despite the drop in overall median precision, inspecting `predictions_val.csv` reveals that the
+   targeted East-to-West flooding diagnosis from Experiment 05 succeeded dramatically on the Eastern
+   side of campus:
+   - South-East corner outlier `IMG_20261215_094125.jpg` (`lon = 34.80493`) dropped from `197.7 m` in
+     Experiment 05 down to `31.2 m` (-166.5 m improvement!).
+   - Neighboring South-East walkway images (`094119`, `094122`, `094132`) dropped from `86.1–95.6 m`
+     down to `14.3–14.5 m`.
+   - Far North-East boundary images (`n8_4`, `n8_5`) improved from `44.0 m` down to `7.1–7.7 m`.
+   - Overall worst-case error across the entire `n = 199` validation set fell from `197.7 m` to `122.9 m`.
+   Bounding neighborhood support to at most ONE strongest partner cell (`peak_pair`) prevented packed
+   5–6 cell Western corners from accumulating an unfair probability-sum multiplier under low confidence.
+
+
+B. Key Empirical & Architectural Insights ("What Did Not Work" — Report Ablation Material)
+------------------------------------------------------------------------------------------
+1. Why Mid-Layer ViT Feature Fusion (`Block 8 + Block 11`) Degrades Semantic Landmark Attention:
+   In `DINOv2 ViT-S/14`, `Block 8` (`blocks[-4]`, sitting immediately above the frozen early blocks `0–7`)
+   still carries strong mid/low-level edge, pavement-grain, and local contrast activations before Blocks
+   `9–11` crystallize high-level semantic object identity. Concatenating `Block 8` (`384d`) alongside
+   `Block 11` (`384d`) into `spatial_proj` (`768 -> 256`) diluted semantic representations and effectively
+   re-introduced a softer version of Experiment 03's "High-Frequency texture trap" through the backbone
+   itself.
+
+2. Fixed-Budget Epoch Trade-Off of Aggressive Spatial Upsampling (`max_upsample_per_cell = 3.5`):
+   Because `WeightedRandomSampler(..., num_samples=886)` draws a fixed sample budget per epoch, repeating
+   sparse `1–2` photo cells `3.5x` per epoch had two negative side effects:
+   - Rapid single-view memorization on isolated photos (`train_proto_loss` dropped quickly to `0.031`)
+     without adding true multi-angle generalization.
+   - Reduced per-epoch gradient exposure for dense multi-angle campus hubs, loosening intra-cluster
+     angular discrimination across well-covered plazas and walkways.
+
+3. Bundled Modifications Confound Attribution Unless Isolated:
+   Combining three changes (`peak_pair` decoding + `3.5x` upsampling + `Block 8` fusion) in a single run
+   masked a strong positive upgrade (`peak_pair`) behind two negative regressions — underscoring the value
+   of single-variable ablation steps.
+
+
+C. Diagnosed Regressions & Visual Evidence (`landmark_attention_val.png` & `_bad_val.png`)
+------------------------------------------------------------------------------------------
+1. Return of Floor, Curb, and Manhole Distraction in Spatial Attention Maps:
+   Visual comparison of Experiment 06's attention ellipses against Experiment 05 provides direct visual
+   confirmation of the `Block 8` texture pull:
+   - `landmark_attention_val.png` Row 2 (`092813.jpg`): `Landmark #2` locked directly onto a circular
+     metal manhole cover on the stone floor rather than building facade landmarks.
+   - `landmark_attention_val.png` Row 3 (`172308.jpg`): Highest-weighted `Landmark #3 (w = 0.31)` drifted
+     down onto a foreground concrete sidewalk curb (`v = +0.72`).
+   - `landmark_attention_bad_val.png` Row 3 (`085008.jpg`, close-up of Building `"32"` entrance plaque):
+     Whereas Experiment 05 cleanly locked an attention slot onto the `"34"` building number sign,
+     Experiment 06 missed the `"32"` sign directly above and focused instead on the rough asphalt ground
+     texture (`v = +0.45`).
+
+2. Precision Loss on Previously Solved Multi-Angle Spots (+4.5 m Median Regression):
+   Multi-angle hubs that Experiment 05 localized within a few meters regressed noticeably (e.g., series
+   `092932..35` jumped from `2.5–3.2 m` in Exp 05 back to `69.3–69.8 m` in Exp 06, and `morning_spot13`
+   loosened from `5.3–6.1 m` to `7.8–8.2 m` with three `~27 m` misses), pulling `val_median` up from
+   `14.6 m` to `19.1 m` and `acc@10m` down from `41.7%` to `34.7%`.
+
+
+D. Recommendations for Next Iteration (Experiment 07 — Clean Single-Variable Isolation)
+---------------------------------------------------------------------------------------
+1. Disable Multi-Layer Fusion (`use_multilayer = False` — Pure Final-Block Semantic DINOv2):
+   Revert to Experiment 05's clean final-layer (`Block 11`, `384 -> 256`) patch tokens so content-keyed
+   spatial attention locks strictly onto semantic architectural landmarks, signage, and furniture without
+   mid-layer floor/curb texture interference.
+
+2. Disable Aggressive Upsampling (`max_upsample_per_cell = 1.0` — Exact Exp 05 Capped Sampler):
+   Restore Experiment 05's exact one-sided burst-capping sampler (`min(1.0, 8.0 / cell_count)`) so
+   multi-angle campus junctions retain full training budget and Experiment 07 forms a **strict 1-variable
+   controlled ablation** against Experiment 05.
+
+3. Isolate `peak_pair` Bounded-Degree Consensus Decoding (`consensus_mode = "peak_pair"`):
+   Retain ONLY the `peak_pair` consensus decoder (`S_k = p_k + max_{j != k, d <= 11m} w_{kj} p_j` with
+   `sigma = 7.5 m`) on top of Experiment 05's architecture and training setup — aiming to combine
+   Experiment 05's `~14.6 m` median & clean semantic attention with Experiment 06's elimination of the
+   `~198 m` East-to-West outlier.
+
+===========================================================================================================
+tested architecture (`LandmarkGeo_v4_experiment6` — mixed result, isolating D.1 next in Exp 07):
+
+High-resolution 4:3 portrait image (H×W = 448×336, constant 1.00x zoom-free scale + ±1.5° micro-tilt)
+   ▼
+[1] Spatial Backbone: DINOv2 ViT-S/14 + Registers (32×24 patch grid, top 4 blocks unfrozen)
+   │  • Multi-Layer Fusion: Block 8 (LN, 384d) || Block 11 (384d) -> 768->256 Conv1×1
+   │    [DIAGNOSIS: Block 8 re-introduced floor/curb/manhole texture pull -> revert in Exp 07!]
+   │
+   ├──► [2a] Global GeM Pooling Token (1×256)
+   ├──► [2b] DINOv2 Final-Block Self-Similarity Distinctiveness Prior
+   └──► [2c] Content-Keyed Multi-Slot Spatial Attention (M=6 slots + 1 Null Sink Token, T_attn=0.14)
+   │
+   ▼
+[3] Short Triangulation Transformer (2-layer Self-Attention, sink-gated slot pooling -> 512d)
+   │
+   ├──► [4a] Fine-Grid Cosine Prototype Classifier (K≈75 cells, τ_cls=0.10, σ=4.5m, 3.5x cell upsampling)
+   │          [DIAGNOSIS: 3.5x upsampling stole epoch budget from multi-angle hubs -> revert to 1.0x!]
+   └──► [4b] Peak-Pair Bounded-Degree Consensus + Local Metric Offset (max_offset=15m, R=11m, σ_pair=7.5m)
+              [WORKED: Killed 197.7m East->West outlier (31.2m) & improved East walkway spots to 7–14m!]
+
+
+E. Delta From Experiment 05 (`LandmarkGeo_v3_experiment5`) — Code-Verified
+--------------------------------------------------------------------------
+1. Multi-Layer DINOv2 Feature Fusion (`use_multilayer: False -> True`):
+   - Registered a forward hook on `backbone.blocks[-4]` (`Block 8` of `0..11`).
+   - Implementation decision: applied parameter-free token-wise `F.layer_norm(..., (384,))` in FP32 to
+     hooked `Block 8` patch tokens (to match scale with `Block 11`, which already passes through final
+     `backbone.norm`), while leaving `Block 11` un-re-normalized.
+   - Concatenated `[final_grid (384d), mid_grid (384d)] -> 768d` along channels, widening `spatial_proj`
+     from `Conv1x1(384 -> 256)` to `Conv1x1(768 -> 256)` (+98,304 parameters; note this also shifts RNG
+     draw order for subsequent head parameter initializations).
+   - Implementation decision: `_compute_patch_distinctiveness` remained computed strictly on `final_grid`
+     (`Block 11` alone), NOT on the concatenated `768d` tensor.
+
+2. Symmetric Cell-Balanced Training Sampler (`build_balanced_spatial_train_sampler`):
+   - Replaced one-sided burst capping `weight = min(1.0, 8.0 / cell_count)` (`build_spatial_train_sampler`)
+     with two-sided balancing `weight = min(3.5, 8.0 / cell_count)` (`max_upsample_per_cell = 3.5`,
+     `max_train_per_cell = 8.0`), while keeping fixed epoch draw count `num_samples = len(train_df) = 886`
+     (`replacement=True`).
+
+3. Peak-Pair Consensus Decoding + Gaussian Local Interpolation (`_decode_prototypes_consensus`):
+   - Sub-change 3a (Planned — Winner Selection): Replaced raw neighbor summation `consensus_scores = probs @ adj.T`
+     (`adj = 1[d <= 11.0m]`) with `consensus_mode = "peak_pair"`:
+       `S_k = p_k + max_{j != k, d_{kj} <= 11.0m} (exp(-d_{kj}^2 / (2 * 7.5^2)) * p_j)`
+     (`consensus_pair_sigma_m = 7.5 m`), bounding neighbor support to at most ONE strongest partner cell.
+   - Sub-change 3b (Implementation Decision — Post-Winner Local Interpolation Kernel): Changed local
+     offset averaging weights around `win_idx` from a flat binary step mask `in_radius[win_idx]` (`1.0`
+     for all neighbors `<= 11.0 m`) to Gaussian distance-decayed weights
+     `gauss_kernel[win_idx] = exp(-d^2 / (2 * 7.5^2)) * 1[d <= 11.0m]`.
+
+4. Unchanged From Experiment 05:
+   - Identical `proportionate_val_split` (`train=886, val=199`), identical `~75` cell prototypes,
+     identical zoom-free `448x336` + `RandomAffine(±1.5°, ±2%)` + `ColorJitter` + `RandomGrayscale` +
+     `RandomErasing` pipeline, identical `MultiLandmarkSpatialAttentionV3` (`attn_temp=0.14`, Null Sink),
+     identical `CosinePrototypeClassifier` (`cls_temp=0.10`, `decode_temp=0.65`) + `Tanh-L1` loss, and
+     identical AdamW/LambdaLR schedule.
+

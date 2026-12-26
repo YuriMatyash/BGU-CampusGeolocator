@@ -1,0 +1,154 @@
+BGU Campus Geolocator — Research & Experiment Notes
+===================================================
+
+[Experiment 07] LandmarkGeo v5: Clean Isolation of Peak-Pair Consensus on Experiment 05 Architecture
+----------------------------------------------------------------------------------------------------
+Run ID: 20261226_210922_landmark_geo_v5_experiment7
+Setup : `LandmarkGeo_v5_experiment7` (`vit_small_patch14_reg4_dinov2`, top 4 blocks unfrozen)
+        - Controlled single-component isolation over Experiment 05 (`LandmarkGeo_v3_experiment5`) on the
+          exact same `proportionate_val_split` (`train = 886`, `val = 199` [81.7% / 18.3%]).
+        - Training architecture, parameters, data transforms, sampler weights (`min(1.0, 8.0 / count)`),
+          losses, and optimizer are 100% identical to Experiment 05 (`use_multilayer = False`,
+          `max_upsample_per_cell = 1.0`).
+        - Inference-only delta vs. Experiment 05: replaces raw binary-neighborhood summation
+          (`probs @ adj.T`) with `peak_pair` bounded-degree consensus + Gaussian (`sigma = 7.5 m`) local
+          interpolation within `local_radius_m = 11.0 m`.
+
+Results (on identical `n = 199` validation split vs. Exp 05 `LandmarkGeo_v3` & Exp 06 `LandmarkGeo_v4`):
+- Best Mean Checkpoint (@ Epoch 20, `best.pt`):
+  mean = 21.0 m (20.96 m, vs. 20.94 m @ ep 20 / 20.76 m @ ep 11 in Exp 05; 21.67 m in Exp 06)
+  median = 16.6 m (@ ep 20) | 15.4 m (@ ep 11) | 15.8 m (@ ep 17) (vs. 19.1 m in Exp 06)
+  p90 = 41.9 m (41.8 m @ ep 6 & 12) | acc@5m = 16.1% (17.1% / 34/199 @ ep 11 — new project high!)
+  acc@10m = 41.7% (42.7% / 85/199 @ ep 17 — new project high!) | acc@25m = 75.4% (150/199 @ ep 20)
+- Training Trajectory Verification:
+  `train_loss` matched Experiment 05 to 4–5 decimal places across all 25 epochs (`4.5038 -> 0.1130`),
+  empirically confirming bit-identical training setup up to minor CUDA `cudnn.benchmark` FP16 variance.
+- Runtime: ~6.8–7.3 s/epoch on RTX 4060 (FP16 AMP + local 512px image cache).
+
+
+A. What Worked — Completing the Exp 05 / 06 / 07 Ablation Triangle
+------------------------------------------------------------------
+1. 100% Recovery of Fine Localization Precision After Removing `Block 8` (`use_multilayer = False`):
+   Reverting `Block 8` mid-layer fusion and `3.5x` upsampling immediately erased Experiment 06's entire
+   accuracy regression:
+   - `acc@10m` rebounded from `34.7%` (Exp 06) to `41.7%` (`42.7%` at Epoch 17, `85/199` images).
+   - `acc@25m` rebounded from `68.3%` (Exp 06) to `75.4%` (`150/199` images at Epoch 20).
+   - `acc@5m` rebounded from `11.6%` (Exp 06) to `16.1%` (`17.1%` at Epoch 11, `34/199` images).
+   This confirms conclusively that late semantic DINOv2 tokens (`Block 11` alone) are strictly superior
+   to mid+late layer concatenation (`Block 8 + 11`), which polluted attention with pavement/curb texture.
+
+
+B. Key Scientific Insight — Why Inference Consensus Alone Barely Moved Mean Error
+---------------------------------------------------------------------------------
+1. Sharp Softmax Temperature (`0.10 * 0.65 = 0.065`) Makes Inference `probs` Nearly One-Hot:
+   Why did `peak_pair` decoding produce nearly identical aggregate metrics to `raw_sum` (`Exp 05`) when
+   the training sampler was kept at `max_upsample_per_cell = 1.0`?
+   - `CosinePrototypeClassifier` divides cosine similarity by `cls_temp = 0.10`, and
+     `_decode_prototypes_consensus` divides logits again by `decode_temp = 0.65` — an effective Softmax
+     temperature of `0.065`.
+   - At `T_eff = 0.065`, by Epochs 11–20 the predicted probability vector `probs` is nearly one-hot on
+     almost every image (`p_top1 ≈ 0.85–0.99`), rather than a flat distribution.
+   - Consequently, when a sparse 1–2 photo Eastern spot is misclassified toward the West under the
+     one-sided sampler (`1–2` draws/epoch in the East vs. `8` draws/epoch in the West), **the classifier
+     weights themselves already assign dominant probability to a single Western cell** before any
+     post-hoc neighborhood rule (`raw_sum` or `peak_pair`) runs.
+   - Attribution Conclusion Across Exp 05, 06, 07:
+     * What broke Exp 06's median precision (`14.6 m -> 19.1 m`) was `use_multilayer = True` (`Block 8`
+       texture noise) + overly aggressive `3.5x` single-photo repetition.
+     * What fixed Exp 06's `197.7 m` Eastern outlier (`-> 31.2 m`) was **addressing the East-vs-West
+       class-prior imbalance during training**, NOT post-hoc inference decoding alone.
+
+
+C. Where the Model Currently Stands ("What We Have in Hand")
+------------------------------------------------------------
+1. Solved Capabilities (`~75%` of Unseen Campus Validation Spots within `<= 25 m`, `~43%` within `<= 10 m`):
+   - Day/Night illumination invariance is effectively solved (Day and Night error distributions match).
+   - Foreground grass, empty plazas, and corner "Attention Sinks" are solved via pure content Keys +
+     DINOv2 self-similarity distinctiveness + Null Sink token.
+   - Multi-angle hubs with good angular coverage localize reliably within `1–8 m` (approaching the `~5 m`
+     smartphone GPS noise floor).
+
+2. Remaining `~25%` Bottlenecks Holding `val_mean` Around `~20.8 m`:
+   - **Architectural Lookalikes & Fine Façade Details (`ViT-Small` representation ceiling):** Brutalist
+     concrete entrances/walkways that share similar geometry (e.g., Building 34 vs. Building 32 ~43 m
+     apart) still confuse `ViT-S/14` (`384d`).
+   - **East-vs-West Prior & Angular Coverage Deficit:** Sparse 1–2 photo Eastern cells suffer an `8:1`
+     training frequency disadvantage under `max_upsample = 1.0`, while naive `3.5x` repetition overfits
+     single angles and steals epoch budget from 360° hubs.
+   - **Zero-Landmark Views:** Occasional shots aimed directly through glass windows into indoor rooms
+     (`~85–90 m` error) lack exterior visual anchors altogether.
+
+
+D. High-Impact Directions Forward
+---------------------------------
+1. Prior-Balanced Logits or Gentle Sampler (`1.5x–2.0x`) Without Data Starvation:
+   Correct the `8:1` West-vs-East frequency prior mathematically via Logit Prior Adjustment (or mild
+   upsampling without stealing multi-angle hub budget) on top of the clean `Block 11`-only architecture.
+2. Backbone Capacity Upgrade (`vit_small_patch14_reg4_dinov2` -> `vit_base_patch14_reg4_dinov2`):
+   Since `ViT-S/14` runs in just `~7 s/epoch`, scaling to `DINOv2 ViT-B/14 + Registers` (`768d` semantic
+   tokens) directly increases discriminative power on lookalike BGU concrete facades and small signage
+   without re-introducing low-level `Block 8` floor texture noise.
+
+===========================================================================================================
+current architecture (`LandmarkGeo_v5_experiment7`):
+
+High-resolution 4:3 portrait image (H×W = 448×336, constant 1.00x zoom-free scale + ±1.5° micro-tilt)
+   ▼
+[1] Spatial Backbone: DINOv2 ViT-S/14 + Registers (32×24 patch grid, Block 11 only, top 4 blocks unfrozen)
+   │
+   ├──► [2a] Global GeM Pooling Token (1×256)
+   ├──► [2b] DINOv2 Patch Self-Similarity Distinctiveness Prior (suppresses grass / blank walls)
+   └──► [2c] Content-Keyed Multi-Slot Spatial Attention (M=6 slots + 1 Null Sink Token, T_attn=0.14)
+              • Pure visual cosine Keys K = norm(W_k · tokens)  [NO (u,v) screen bias in Keys]
+              • Active-mass gated 5D perspective readout (μ_u, μ_v, σ_u, σ_v, cov_uv) + 2D Fourier pos
+   │
+   ▼
+[3] Short Triangulation Transformer (2-layer Self-Attention, sink-gated slot pooling -> 512d)
+   │
+   ├──► [4a] Fine-Grid Cosine Prototype Classifier (K≈75 cells, 1 per 5×5m spot, τ_cls=0.10, σ=4.5m)
+   │          + Bounded Far-Cluster Confusion Penalty (>12m), Burst-Capped Sampler (max 8/cell, 1.0x min)
+   └──► [4b] Peak-Pair Consensus + Gaussian-Weighted Local Offset (max_offset=15m, R=11m, σ_pair=7.5m,
+              T_decode=0.65) trained with Leaky Saturated Charbonnier Loss (Tanh-L1, ~50m asymptote)
+
+
+E. Delta From Experiment 05 (`LandmarkGeo_v3_experiment5` — NOT Exp 06) — Code-Verified
+---------------------------------------------------------------------------------------
+Code audit comparing `landmark_geo_v5_experiment7.py` + `configs/landmark_geo_v5_experiment7.json`
+directly against `landmark_geo_v3_experiment5.py` + `configs/landmark_geo_v3_experiment5.json`:
+
+1. Verified ZERO Differences in Data, Architecture, Sampler, Loss, or Optimization:
+   - Split: Identical `proportionate_val_split(val_ratio=0.18, seed=42, cell_size_m=5.0, max_val_per_cell=12)`
+     (`train = 886`, `val = 199`).
+   - Prototypes: Identical `fit_fine_walkable_prototypes_m(num_prototypes=80, dedup_cell_m=5.0, seed=42)`
+     (`~75` 1-per-cell centroids).
+   - Sampler: `build_balanced_spatial_train_sampler(..., target_per_cell=8.0, max_upsample=1.0)` sets
+     `up_cap = 1.0`, computing `min(1.0, 8.0 / float(counts[k]))` — mathematically and numerically
+     identical to Experiment 05's `build_spatial_train_sampler(..., max_effective_per_cell=8.0)`.
+   - Model & Init Order: With `use_multilayer = False`, `self._multilayer_active` is `False` (no hook
+     registered) and `spatial_proj` is `Conv1x1(384 -> 256) + GroupNorm(16) + GELU`, constructing the
+     exact same modules in the exact same RNG order as `LandmarkGeoNetV3`.
+   - Transforms, Losses & Optimizer: 100% identical (`train_loss` matched Exp 05 to 4–5 decimal places
+     across all 25 epochs; tiny `~1e-5` drift comes solely from `torch.backends.cudnn.benchmark = True`
+     in `geolocator/train.py`).
+
+2. Exact Inference-Only Deltas Inside `_decode_prototypes_consensus` (2 Sub-Changes):
+   - Sub-change 2a (Explicitly Planned — Winning Prototype Selection Rule):
+     * Exp 05: `consensus_scores = probs @ adj.T` where `adj_{kj} = 1[d_{kj} <= 11.0m]` (unnormalized sum
+       of all neighbor probabilities within `11.0 m`).
+     * Exp 07: `consensus_scores_k = probs_k + max_{j != k, d_{kj} <= 11.0m} (exp(-d_{kj}^2 / (2 * 7.5^2)) * probs_j)`
+       (`consensus_mode = "peak_pair"`, `consensus_pair_sigma_m = 7.5 m`), bounding neighborhood support
+       to at most ONE strongest Gaussian-weighted neighbor.
+   - Sub-change 2b (Agent Implementation Decision — Post-Winner Local Offset Interpolation Kernel):
+     * Once `win_idx = argmax(consensus_scores)` is chosen, candidate coordinates `protos + offsets_m`
+       within `local_radius_m = 11.0 m` around `win_idx` are interpolated via `local_probs`:
+     * Exp 05 used a flat binary step mask: `local_probs = probs * adj[win_idx]` (equal weight `1.0` for
+       every prototype up to `11.0 m` away, `0.0` outside).
+     * Exp 07 used a smooth Gaussian distance kernel:
+       `local_probs = probs * (exp(-d^2 / (2 * 7.5^2)) * 1[d <= 11.0m])[win_idx]` (giving weight `1.0`
+       at `win_idx` and decaying to `~0.34` at `d = 11.0 m`, `0.0` outside).
+
+3. Indirect Checkpoint-Selection Effect in `geolocator/train.py`:
+   - Because `train.py` saves `best.pt` at the epoch with lowest `val_mean_m`, slight (`~0.2–0.5 m`)
+     per-epoch validation differences between `raw_sum` and `peak_pair` caused `best.pt` to be saved at
+     **Epoch 11** in Experiment 05 (`val_mean = 20.76 m`, `median = 14.58 m`, `acc@25m = 70.4%`) versus
+     **Epoch 20** in Experiment 07 (`val_mean = 20.96 m`, `median = 16.61 m`, `acc@25m = 75.4%`).

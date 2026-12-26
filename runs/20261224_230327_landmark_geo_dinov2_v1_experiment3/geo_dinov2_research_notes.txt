@@ -1,0 +1,200 @@
+BGU Campus Geolocator — Research & Experiment Notes
+===================================================
+
+[Experiment 03] Multi-Landmark Spatial Attention + Coarse-to-Fine Prototypes (DINOv2)
+-------------------------------------------------------------------------------------
+Run ID: 20261224_230327_landmark_geo_dinov2_v1_experiment3
+Setup : `LandmarkGeo` strategy (`vit_small_patch14_reg4_dinov2` pretrained, top 4 blocks unfrozen)
+        - Native 4:3 high-resolution portrait input (`448x336`, 32x24 spatial patch grid).
+        - Classical high-frequency detail branch (local-contrast-normalized Sobel + Laplacian
+          gradients) + 2D Fourier image-plane positional encoding `(u, v)`.
+        - Multi-Landmark Spatial Attention (`M = 6` learnable slots + diversity regularizer +
+          explicit 2D perspective position/scale readout) + 2-layer Triangulation Transformer.
+        - Coarse-to-Fine Walkable Prototypes (`K = 36` K-Means++ cells on `(x, y)` only) +
+          bounded local metric offset `(dx, dy)`, decoded via local spatial consensus (`R = 22 m`).
+        - Augmentations: `RandomErasing (p=0.35)`, `ColorJitter`, `RandomGrayscale (p=0.15)`,
+          no horizontal flips. Strict RGB + `(latitude, longitude)` only (zero EXIF heading/angle,
+          test split strictly untouched).
+
+Results (Best Checkpoint @ Epoch 17, vs. Exp 02 ResNet-34 Honest Spatial Baseline):
+- Validation (All, n=60)   : mean = 22.5 m (vs. 34.1 m) | median = 22.5 m (18.7 m @ ep 11, vs. 28.8 m)
+                             p90  = 35.5 m (vs. 64.5 m) | acc@5m = 10.0% (vs. 0.0%)
+                             acc@10m = 28.3% (vs. 6.7%) | acc@25m = 51.7% (55.0% @ ep 10–13, vs. 31.7%)
+- Validation (Day, n=34)   : mean = 25.9 m (vs. 39.4 m) | median = 29.7 m | p90 = 42.7 m | acc@10m = 26.5% | acc@25m = 44.1%
+- Validation (Night, n=26) : mean = 18.0 m (vs. 28.2 m) | median = 14.7 m | p90 = 30.5 m | acc@10m = 30.8% | acc@25m = 61.5%
+- Runtime                  : ~7.7 s/epoch on RTX 4060 (FP16 AMP + local 512px image cache).
+
+
+A. Intuition & Architectural Motivation
+---------------------------------------
+1. Human Cognitive Geolocation Analogy:
+   How does a person determine where they are standing on campus from a single photo? A human
+   must infer spatial orientation, relative viewing angles, and directional geometry with respect
+   to specific objects they recognize in the scene. Crucially, object recognition must happen
+   with high certainty — on a brutalist campus with repetitive concrete buildings, misidentifying
+   a landmark immediately places the observer in the wrong part of campus.
+
+2. Preserving High Resolution & Classical High-Frequency Cues:
+   We operate at a high, native 4:3 resolution (`448x336`) to capture small signs, sharp edges,
+   and subtle architectural details across the scene. Alongside the RGB tensor, we apply classical
+   gradient/edge operators (Sobel and Laplacian filters) paired with 2D Fourier positional
+   decompositions to explicitly hunt high-frequency structural content where fine localization
+   anchors reside.
+
+3. Spatially-Aware Vision Backbone (`DINOv2`):
+   We replace `ResNet-34` + Global Average Pooling with `DINOv2` (`vit_small_patch14_reg4_dinov2`),
+   which excels at spatial and geometric scene understanding while preserving the full 2D patch
+   grid rather than collapsing spatial layout prematurely.
+
+4. Multi-Slot Spatial Attention for Scene Composition:
+   Just as Attention in NLP connects words to understand semantic context, Spatial Attention
+   connects locations and regions across an image to preserve 2D geometry and spatial composition.
+   Furthermore, introducing multiple learnable attention slots (`M = 6`) decomposes the scene into
+   distinct visual entities/landmarks whose relative 2D positions, apparent scales (distance cues),
+   and inter-object relationships can be reasoned over jointly.
+
+5. Coarse-to-Fine Cell Prediction + Local Offset:
+   Once the model forms a holistic compositional understanding of the visible landmarks, it
+   predicts which walkable campus cell/prototype the camera occupies and regresses a fine local
+   metric offset `(dx, dy)` within that identified cell (using local neighborhood consensus at
+   inference so ambiguous cross-campus candidates are never averaged together).
+
+
+B. Issues Discovered During the Experiment & Next Steps
+-------------------------------------------------------
+1. Validation Split Size & Outlier Sensitivity:
+   Because multi-shot bursts at the same standing spot were deduplicated to 5 images across 12
+   held-out cells, the effective validation set ended up too small (`60` validation images vs.
+   `1,047` training images — roughly a 95/5 ratio). On a 60-image validation set, a single bad
+   outlier (e.g., one `103.0 m` error) inflates the overall mean error by more than `1.4 m`.
+   -> Next Step: Redesign the spatial train/val split to maintain a balanced ~80/20 proportion.
+
+2. High-Frequency Distraction from Homogeneous Natural Textures (Grass & Foliage):
+   Natural elements such as grass lawns, leaves, and tree canopies carry very dense high-frequency
+   pixel gradients even though they constitute a single repetitive texture with virtually no
+   unique localization value. As seen clearly in `landmark_attention_val.png` (rows 3–4), these
+   high-frequency textures flooded the salience map and pulled attention slots onto foreground
+   lawns/foliage instead of structural architectural anchors.
+
+3. Loss Saturation for Large Localization Misses (`60 m` vs. `100 m`):
+   From a localization standpoint, there is no meaningful difference between a `60 m` error and a
+   `100 m` error — a misidentified landmark is simply a miss. Penalizing `100 m` far more heavily
+   than `60 m` gives misclassified outliers disproportionate gradient leverage and pulls weights
+   toward safe spatial averages.
+   - Specific Norm to Test: Leaky Saturated Charbonnier (`Tanh-L1`) Loss on Euclidean meter error `d`:
+       `L_sat(d) = s * tanh((sqrt(d^2 + eps^2) - eps) / s) + alpha * d`
+     with saturation scale `s = 50.0 m`, smoothing `eps = 1.5 m`, and a small leaky tail `alpha = 0.05`.
+     This norm is smooth and differentiable near `0 m`, behaves like an `L1` norm (slope ~1) across
+     the actionable `2–35 m` localization zone, and flattens toward a horizontal asymptote around
+     `~50 m`.
+   - Avoiding Vanishing Gradients at Large Errors: A pure horizontal asymptote has near-zero gradient
+     for `d > 60 m`, which would stall learning in early epochs if used alone. We solve this by
+     decoupling roles: `proto_loss` (Cross-Entropy / KL over prototypes, whose gradient does not
+     vanish with physical distance and never averages coordinates) handles correcting `60–100 m`
+     building misidentifications, while `L_sat(d)` (plus the small `alpha = 0.05` leaky slope)
+     is applied exclusively to `coord_loss` so the offset head dedicates ~95% of its gradient
+     capacity to fine `0–35 m` refinement without dead gradients.
+
+4. Isolating the High-Frequency Branch Effect (Decoupled Ablation):
+   It is currently ambiguous whether the explicit high-frequency branch helped or hurt overall
+   accuracy. In `landmark_attention_val.png` (Row 1, `0.8 m` error), the attention slots locked
+   cleanly onto discrete semantic objects (the perforated trash bin, distant windows, concrete
+   pillars), whereas the raw High-Frequency Detail Map highlighted repetitive ground/grass textures
+   indiscriminately.
+   -> Next Step: Separate the two ideas via clean ablation (running `DINOv2 + Multi-Landmark
+      Spatial Attention` without the high-frequency branch vs. with it) to isolate each
+      component's true contribution and understand the model more clearly.
+
+5. Intra-Cluster Cohesion vs. Midpoint Collapse Between Visually Similar Clusters:
+   Inspecting the validation prediction map reveals a striking pattern: images captured at the same
+   true standing spot are consistently mapped by the model to the exact same predicted location —
+   even when that predicted point is offset from the ground truth. In other words, points belonging
+   to the same cluster remain tightly grouped together after the model, suggesting that locations at
+   the cluster level share coherent visual signatures. However, the model does not yet sufficiently
+   decouple visual similarity from geographic proximity: two clusters with visually similar campus
+   scenery that are geographically far apart must remain geographically separated in prediction space
+   rather than being pulled toward their spatial average. On the interactive map, one can almost
+   clearly observe two distinct clusters with similar views collapsing toward the geometric midpoint
+   between them (driven in part by the global expected-coordinate `soft_xy` term during training).
+   -> Next Step: Eliminate global expected-coordinate averaging (`soft_xy`) during training and
+      enforce sharper multi-modal / hard-negative separation between visually similar but
+      geographically distant prototypes so lookalike clusters never collapse to their midpoint.
+===========================================================================================================
+current architecture:
+
+High-resolution 4:3 image (448×336)
+├──► [1] High-Frequency Detail Map (Laplacian/Sobel Energy - invariant to color and lighting)
+└──► [2] Spatial Backbone (DINOv2 ViT-S/14, 32×24 patches with no spatial loss)
+│
+▼  (Combining the high-frequency map + 2D camera coordinate encoding: direction u and height/horizon v)
+[3] Multi-Slot Spatial Attention (M=6 "anchor slots" + Diversity Loss)
+│  For each anchor m, extract:
+│   • What is the object?  -> visual feature vector f_m
+│   • Distance and direction estimate -> center of mass (μ_u, μ_v) + size/spread in frame (σ_u, σ_v) + high-frequency sharpness
+▼
+[4] Short Triangulation Transformer (Self-Attention among the M anchors only)
+│
+├──► L2 Metric Embedding (trained with Hard-Negative Spatial Contrastive Loss against confusion between similar buildings)
+└──► [5] Coarse-to-Fine Walkable Prototypes (K clusters on campus paths + local offset Δx, Δy)
+     [Note: Contrastive Loss & Gallery were removed from actual Exp 03 code prior to training.]
+
+
+E. Delta From Experiment 02 (`BaseStrategy` ResNet-34 Spatial Baseline) — Code-Verified
+---------------------------------------------------------------------------------------
+1. Vision Backbone & Spatial Feature Preservation:
+   - Replaced `resnet34` (all layers unfrozen, global average pool collapsing space to `1x512`) with
+     pretrained `vit_small_patch14_reg4_dinov2` (`384d`), stripping CLS + 4 register prefix tokens to
+     preserve the full `32x24 = 768` 2D spatial patch grid (`Conv1x1(384->256) + GroupNorm(16) + GELU`).
+   - Selective fine-tuning: froze early blocks `0..7` and unfroze only the top `unfreeze_blocks = 4`
+     ViT blocks (`8..11`) plus final LayerNorm.
+
+2. Input Resolution & Training Augmentations (Including Implementation Decisions):
+   - Increased 4:3 vertical portrait input resolution from `320x240` (`image_size=240`) to `448x336`
+     (`image_size=336`, snapped to `patch14` multiples).
+   - Tightened random scale-crop from `1.10x` (`BaseStrategy`) to `1.08x` (`Resize(484x363) + RandomCrop(448x336)`).
+   - Strengthened `ColorJitter` from `(0.2, 0.2, 0.2, 0.05)` to `(0.3, 0.3, 0.25, 0.05)` and added
+     `RandomGrayscale(p=0.15)`.
+   - Added `RandomErasing(p=0.35, scale=(0.02, 0.14), ratio=(0.3, 3.0), value=0.0)` — implementation
+     decision: constant fill `value=0.0` (normalized mean gray) rather than random noise so erased
+     boxes do not inject synthetic high-frequency edges into the Sobel/Laplacian filters.
+   - Kept zero horizontal flips.
+
+3. Strict `(x, y)` Split Purity (Implementation Decision):
+   - Retained `spatial_group_split(val_ratio=0.15, cell_size_m=5.0, val_per_cell=5)` (`train=1047, val=60`)
+     and `build_spatial_train_sampler(max_train_per_cell=8.0)`, EXCEPT `LandmarkGeoStrategy.split_train_val`
+     explicitly drops `GPSImgDirection` before splitting so even validation sub-sampling relies 100% on
+     `(latitude, longitude)` + RNG seed.
+   - Removed all Contrastive Loss and Gallery Retrieval components prior to training (strict `(x, y)` only).
+
+4. Explicit High-Frequency Salience Branch (`HighFreqSalienceModule`, `use_hf_branch=True`):
+   - Added FP32 Sobel `(gx, gy)` + Laplacian filters on luminance, divided by local `15x15` contrast
+     (`local_std + 0.035`), pooled to `32x24` via concatenated `avg_pool + max_pool` (`8` channels) ->
+     `Conv3x3(8->32) + GroupNorm(8) + GELU + Conv1x1(32->256)` gated by learnable scalar `feat_gate`
+     (init `0.25`), plus per-image standardized attention prior `hf_bias` clamped to `[-3.0, 3.0]`.
+
+5. Multi-Landmark Spatial Attention (`M = 6` Slots) & Triangulation Transformer:
+   - Added `M = 6` orthogonal-initialized queries (`256d`) attending over `32x24` tokens with 2D Fourier
+     positional encoding `PosEncoding2D(num_bands=4)` (`K = k_proj(tokens + pos)`, `V = v_proj(tokens) + 0.25*pos`,
+     dot-product scale `1/sqrt(256)` + `softplus(hf_alpha) * hf_bias`, `hf_alpha` init `0.35`).
+   - Explicit 6D perspective geometry readout `[mu_u, mu_v, sig_u, sig_v, cov_uv, hf_salience]` ->
+     `MLP(6->128->256)` added to each slot, plus Gram-matrix spatial Diversity Loss (`lambda_div = 0.05`).
+   - Added parallel global `GeMPool2d(p=3.0)` token (`1x256`) + `6` landmark tokens -> 2-layer Pre-LN
+     `TransformerEncoder` (`nhead=8, ffn=512, dropout=0.1`, forced FP32) -> learned `slot_gate` pooling
+     concatenated with global token (`512d`).
+
+6. Coarse-to-Fine Walkable Prototypes Head, Losses & Consensus Decoding:
+   - Replaced direct normalized `(x, y)` MLP regression with `K = 36` K-Means++ prototypes fitted on
+     deduplicated `5x5 m` training cell centroids (`proto_sigma_m = 10.0 m`).
+   - Dual `512->512` MLPs (`Dropout(0.25)`): `proto_cls_head` (`36` logits) and `proto_offset_head`
+     (`36x2` offsets bounded by `30.0 * tanh(...)`, `max_offset_m = 30.0 m`).
+   - Loss: `loss_proto (KL to sigma=10m Gaussian) + 1.5 * (loss_local + 0.5 * loss_euc) + 0.05 * loss_div`,
+     using `SmoothL1(beta=0.25)` on `/20m`-scaled coordinates (including global expected coordinate `soft_xy`).
+   - Inference: mode-anchored local neighborhood consensus (`probs @ adj.T` within `local_radius_m = 22.0 m`),
+     averaging `protos + offsets_m` strictly over neighbors within `22.0 m` of the winning prototype.
+
+7. Optimization Schedule Upgrades (Implementation Decisions):
+   - `batch_size: 32 -> 24`, `epochs: 20 -> 25`.
+   - Differential AdamW learning rates: head `lr = 2.5e-4`, unfrozen DINOv2 blocks `lr * 0.12 = 3.0e-5`,
+     `weight_decay = 5e-4` (vs. uniform `lr = 1e-4, wd = 1e-4` in `BaseStrategy`).
+   - Added 2-epoch linear warmup + cosine decay to `0.01x` floor (`LambdaLR`) and gradient clipping
+     `grad_clip_norm = 1.0`.

@@ -1,0 +1,206 @@
+BGU Campus Geolocator — Research & Experiment Notes
+===================================================
+
+[Experiment 05] LandmarkGeo v3: Fine Prototypes (~1/cell) + Zoom-Free Scale + Content Keys & Null Sink
+------------------------------------------------------------------------------------------------------
+Run ID: 20261226_183513_landmark_geo_v3_experiment5
+Setup : `LandmarkGeo_v3_experiment5` (`vit_small_patch14_reg4_dinov2`, top 4 blocks unfrozen)
+        - Identical `proportionate_val_split` benchmark as Exp 04 (`train = 886`, `val = 199` [81.7%/18.3%]).
+        - [D.1] Fine walkable prototypes (`num_prototypes = 80` -> 1 prototype per occupied 5x5 m
+          training cell, `~75` cells), `proto_sigma = 4.5 m`, `offset_sigma = 8.0 m`,
+          `max_offset = 15.0 m`, tightened `local_radius = 11.0 m`.
+        - [D.2] Constant `1.00x` optical scale in train & val (`H x W = 448 x 336`, no `+8%` zoom crop),
+          paired with zoom-free micro-tilt/shift (`RandomAffine(degrees=1.5, translate=0.02)`).
+        - [D.3] Pure content-based attention Keys (`K = k_proj(tokens)`, zero `(u, v)` coordinates in
+          Keys; cosine Q-K matching with `attn_temp = 0.14`) + DINOv2 patch self-similarity
+          distinctiveness prior (suppressing homogeneous repetitive grass/walls/sky).
+        - [D.4] Learnable non-spatial Null/Sink token (`use_sink_token = True`) weighted out in
+          `slot_weights` via `log(active_mass)`.
+        - Same ~50 m Leaky Saturated Charbonnier (`Tanh-L1`) coordinate loss & Cosine-Temp classifier.
+
+Results (on identical `n = 199` validation split vs. Exp 04 `LandmarkGeo_v2_noHF`):
+- Best Mean Checkpoint (@ Epoch 11, `best.pt`):
+  mean = 20.8 m (vs. 20.6 m Exp 04; 19.9 m excluding the single 197.7 m outlier!)
+  median = 14.6 m (vs. 15.5 m Exp 04 / 22.5 m Exp 03 / 28.8 m Exp 02 — cut in HALF vs. baseline!)
+  p90 = 42.6 m (40.6 m @ ep 12) | acc@5m = 16.6% (vs. 14.6% Exp 04)
+  acc@10m = 41.7% (83/199 images, vs. 39.2% Exp 04) | acc@25m = 70.4%
+- Late-Cosine Checkpoint (@ Epoch 20):
+  mean = 20.9 m | median = 16.5 m | p90 = 41.7 m | acc@5m = 15.6% | acc@10m = 40.7% | acc@25m = 75.4% (150/199!)
+- Runtime: ~7.1 s/epoch on RTX 4060 (FP16 AMP + local 512px image cache).
+
+
+A. What Worked — Experiment Summary & High-Level Gains
+------------------------------------------------------
+1. Sharper Precision on Learned Landmarks (~1 m Further Drop in Median & Higher <5m / <10m / <25m Hits):
+   Finer prototype granularity (~1 cell per occupied 5x5 m spot) combined with eliminating the `+8%`
+   training zoom distortion sharpened well-recognized campus locations:
+   - Median error improved by another ~1 meter (`15.5 m -> 14.6 m`, more than 50% lower than the
+     honest ResNet-34 baseline's `28.8 m`).
+   - `acc@5m` rose to `16.6%` (`33/199` images within the ~5 m smartphone GPS noise floor), `acc@10m`
+     rose to `41.7%` (`83/199`), and `acc@25m` peaked at `75.4%` (`150/199` at Epoch 20).
+   - Several previously failing spots snapped cleanly into place (e.g., `092932..35` improved from
+     `~70 m` to `2.5–3.2 m`; `morning_spot13` tightened from `9–11 m` to `5.3–6.1 m`; `night_spot04_8`
+     dropped from `83.4 m` to `1.7 m`).
+
+2. Complete Elimination of Grass Focus & Corner "Attention Sink" (`landmark_attention_val.png` & `_bad_val.png`):
+   Removing 2D `(u, v)` coordinates from the attention Keys, adding the DINOv2 self-similarity
+   distinctiveness prior, and introducing the Null/Sink token transformed the spatial attention maps:
+   - Foreground grass lawns and empty stone plazas are now completely ignored (even when a bright lawn
+     occupies 50% of the frame, as in `172412.jpg`).
+   - The bottom-left border "Attention Sink" dot from Experiment 04 disappeared completely.
+   - Landmark slots now move dynamically across `(u, v)` from image to image to track genuine
+     structural objects: benches, ceiling coffers, café tables, corridor signage, and even the exact
+     `"34"` building number sign (`084936.jpg`, `Landmark #4` at `u=+0.66, v=-0.35`).
+
+
+B. Key Empirical & Data-Collection Insights
+-------------------------------------------
+1. Spatial Collection Asymmetry Across Campus (Concentrated West vs. Scattered East):
+   Inspecting the interactive prediction map reveals a fundamental structural difference in how the
+   training dataset was collected across the two halves of campus:
+   - Western (Left) Zone: Captured in concentrated, high-count bursts from focal corners (rich 360°
+     angular coverage at clustered standing spots).
+   - Eastern (Right) Zone: Captured in a much more scattered, dispersed pattern along walkways (broader
+     spatial spread, but fewer photos and viewing angles per spot).
+   This natural contrast directly explains why Eastern predictions appear more dispersed while Western
+   focal points act as strong attractors (valuable empirical finding for the report's Data Collection
+   analysis).
+
+2. Overall Error Map Continuity:
+   Aside from sharper convergence on well-supported spots (~1 m better median), the macroscopic spatial
+   error map remains very similar to Experiment 04 — most hard validation spots continue to map to the
+   same neighboring cluster destinations, showing that fine grid resolution alone cannot resolve
+   viewpoints where training angular coverage is missing.
+
+
+C. Remaining Issues & Bottlenecks to Address
+--------------------------------------------
+1. Low-Certainty Prediction Flooding Into the Dense Western Zone & the New `~198 m` Outlier:
+   When the model encounters a low-certainty Eastern validation image (e.g., `IMG_20261215_094125.jpg`
+   at `lon = 34.80493`, which jumped `197.7 m` West to `lon = 34.80296`), predictions disproportionately
+   flood toward the concentrated Western side of campus. Two algorithmic biases amplify this pull:
+   - Unnormalized Neighborhood-Sum Bias at Inference (`consensus_scores = probs @ adj.T`):
+     With `K ≈ 75` fine prototypes (1 per occupied 5x5 m cell), dense Western plazas pack 4–6 adjacent
+     prototypes inside `local_radius = 11 m`, whereas scattered Eastern spots often have only 1–2
+     prototypes within `11 m`. Under low visual confidence (a flat probability distribution), summing
+     unnormalized neighbor probabilities gives dense Western clusters a 4–6x artificial score multiplier
+     that overrides isolated Eastern candidates and hurls uncertain predictions across campus.
+   - One-Sided Training Sampler (`weight = min(1.0, 8.0 / cell_count)`):
+     `build_spatial_train_sampler` caps 40–70 photo Western bursts down to `8.0` effective samples per
+     epoch, but does NOT up-weight sparse `1–3` photo Eastern spots (`1.0–3.0` samples/epoch). The
+     classifier therefore learns a 3–8x stronger Bayesian class prior for Western cells under ambiguity.
+
+2. Fine Signage / Architectural Lookalike Ambiguity (`landmark_attention_bad_val.png`):
+   In `084936.jpg` (`42.8 m` error), the attention slot successfully located the `"34"` building number
+   plaque, yet `ViT-S/14` final-layer features still confused Building 34's brutalist concrete entrance
+   with a visually similar entrance ~43 m North — indicating that high-level Block-11 ViT features blur
+   fine local typography/detail.
+
+3. Distinctiveness Prior Occasionally Highlights Transient Dynamic Objects (Pedestrians):
+   Because a lone pedestrian stands out semantically against repetitive concrete pillars (e.g., Row 1 of
+   `landmark_attention_val.png`, `133435.jpg`), patch self-similarity distinctiveness can assign attention
+   to people or movable umbrellas. Although multi-slot triangulation still achieved `0.8 m` error via the
+   bench and ceiling slots, attending to dynamic objects risks distraction in crowded test photos.
+
+
+D. Recommendations for Next Iteration (Experiment 06)
+-----------------------------------------------------
+1. Degree-Normalized or Peak-Anchored Consensus Decoding (Eliminate the Western Density Magnet):
+   Replace raw neighbor summation `probs @ adj.T` with degree-normalized consensus
+   `(probs @ adj.T) / (neighbor_count ** alpha)` (or anchor strictly on the top-1 individual prototype
+   `argmax(probs)` before local neighborhood interpolation) so dense Western clusters gain zero unfair
+   summation advantage over isolated Eastern cells under uncertainty. (Can also be verified zero-shot on
+   Exp 05's saved `best.pt`!).
+
+2. Symmetric Cell-Balanced Training Sampler (Equalize East vs. West Priors):
+   Extend `build_spatial_train_sampler` to moderately up-weight sparse `1–3` photo Eastern cells (with a
+   safe `max_upsample = 4.0x` cap to avoid single-photo memorization) so Eastern and Western campus
+   locations carry equal prior probability during training.
+
+3. Multi-Layer DINOv2 Feature Fusion (Intermediate Block 8 + Final Block 11):
+   Fuse spatially crisp mid-level patch tokens (Block 8, preserving local sign/plaque details and geometric
+   edges prior to global ViT mixing) with semantic Block 11 tokens to disambiguate lookalike concrete
+   building entrances.
+
+4. Targeted Data Collection / Augmentation Insight:
+   When collecting any supplemental campus photos (or designing augmentations), prioritize multi-angle
+   coverage at sparse Eastern walkway spots rather than adding further bursts at already-saturated
+   Western corners, and keep `RandomErasing` active to discourage reliance on pedestrians.
+
+===========================================================================================================
+current architecture (`LandmarkGeo_v3_experiment5`):
+
+High-resolution 4:3 portrait image (H×W = 448×336, constant 1.00x zoom-free scale + ±1.5° micro-tilt)
+   ▼
+[1] Spatial Backbone: DINOv2 ViT-S/14 + Registers (32×24 patch grid, top 4 blocks unfrozen)
+   │
+   ├──► [2a] Global GeM Pooling Token (1×256)
+   ├──► [2b] DINOv2 Patch Self-Similarity Distinctiveness Prior (suppresses grass / blank walls)
+   └──► [2c] Content-Keyed Multi-Slot Spatial Attention (M=6 slots + 1 Null Sink Token, T_attn=0.14)
+              • Pure visual Keys K = norm(W_k · tokens)  [NO (u,v) screen bias in Keys!]
+              • Post-match 5D perspective readout (μ_u, μ_v, σ_u, σ_v, cov_uv) + 2D Fourier pos
+   │
+   ▼
+[3] Short Triangulation Transformer (2-layer Self-Attention, sink-gated slot pooling -> 512d)
+   │
+   ├──► [4a] Fine-Grid Cosine Prototype Classifier (K≈75 cells, 1 per 5×5m spot, τ_cls=0.10, σ=4.5m)
+   │          + Bounded Far-Cluster Confusion Penalty (>12m)
+   └──► [4b] Local-Only Bounded Metric Offset (max_offset=15m, local_radius=11m, T_decode=0.65)
+              trained with Leaky Saturated Charbonnier Loss (Tanh-L1, ~50m horizontal asymptote)
+
+
+E. Delta From Experiment 04 (`LandmarkGeo_v2_noHF_experiment4`) — Code-Verified
+-------------------------------------------------------------------------------
+1. Fine 1-Per-Cell Prototype Granularity & Retuned Spatial Hyperparameters:
+   - Increased `num_prototypes: 36 -> 80` (`fit_fine_walkable_prototypes_m` over deduplicated `5x5 m`
+     training cells). Because the `886`-image training set occupies `~75 <= 80` unique `5x5 m` cells,
+     `k == len(points)` bypasses K-Means merging completely and places 1 exact centroid at every occupied
+     `5x5 m` training cell (lexicographically sorted West-to-East, South-to-North).
+   - Implementation decisions — scaled local spatial radii down to match the finer cell spacing:
+     * `proto_sigma_m: 6.5 m -> 4.5 m`
+     * `offset_sigma_m: 10.0 m -> 8.0 m`
+     * `local_radius_m: 14.0 m -> 11.0 m`
+     * `far_margin_m: 15.0 m -> 12.0 m`
+     (kept `max_offset_m = 15.0 m`, `lambda_far = 0.60`, `cls_temp = 0.10`, `decode_temp = 0.65`).
+
+2. Zoom-Free Optical Scale Preservation (`use_zoom_crop: True -> False`):
+   - Removed the `+8%` training scale-crop (`Resize(484x363) + RandomCrop(448x336)`), using exact `1.00x`
+     `Resize(448x336)` in both train and val so apparent object size remains a consistent physical
+     distance cue.
+   - Implementation decision: added scale-locked micro-perturbation
+     `RandomAffine(degrees=1.5, translate=(0.02, 0.02), fill=(124, 116, 104))` (`±1.5°` rotation, `±2%`
+     translation, `1.00x` scale, filled with ImageNet mean RGB `(124, 116, 104)` -> `0.0` post-norm).
+
+3. Content-Only Attention Keys + Cosine Q-K Matching (`MultiLandmarkSpatialAttentionV2 -> V3`):
+   - Removed 2D `(u, v)` positional encoding from Keys (`use_pos_in_keys = False`: `K` computed from
+     `k_proj(tokens)` instead of `k_proj(tokens + pos)`).
+   - Implementation decision: switched Q-K matching from unnormalized scaled dot-product
+     (`(Q @ K^T) / (sqrt(256) * 0.70)`) to L2-normalized cosine similarity (`(norm(Q) @ norm(K)^T) / attn_temp`)
+     and retuned `attn_temp: 0.70 -> 0.14`.
+   - Implementation decision: moved `0.25 * pos` out of `V = v_proj(tokens)` into explicit post-match
+     `pos_readout = 0.25 * (attn_spatial @ pos)` so parked sink slots receive zero positional vector.
+
+4. DINOv2 Patch Self-Similarity Distinctiveness Prior (`use_distinctiveness = True`):
+   - Added `_compute_patch_distinctiveness(raw_map)` in detached FP32 on raw `384d` `Block 11` DINOv2
+     tokens (prior to `spatial_proj`): computes negative mean positive cosine similarity `-mean(relu(toks @ toks^T))`,
+     Z-standardizes per image, clamps to `[-3.0, 3.0]`, and adds `softplus(dist_beta) * dist_flat` to
+     spatial attention logits (`dist_beta` per-slot parameter initialized to `0.45`).
+
+5. Learnable Non-Spatial Null / Sink Token (`use_sink_token = True`) & Active-Mass Couplings:
+   - Appended 1 learnable L2-normalized `sink_key` (`init N(0, 0.02^2)`) + per-slot `sink_bias` (`init 0`)
+     as column `N + 1` (`769`) of the slot Softmax (`attn_all`), defining `attn_spatial = attn_all[:, :, :768]`,
+     `active_mass = sum(attn_spatial)`, and `attn_norm = attn_spatial / active_mass`.
+   - Implementation decisions coupling `active_mass` across 3 modules:
+     * Geometric moments `(mu_u, mu_v, sig_u, sig_v, cov_uv)` are computed on re-normalized `attn_norm`,
+       and `geom_mlp(geom)` is multiplied by `active_mass` so sink-parked slots inject zero fake geometry.
+     * Triangulation Transformer pooling adds `log(active_mass.clamp(min=1e-4))` to `slot_gate` logits
+       before Softmax, silencing inactive slots in `land_out`.
+     * `_compute_diversity_loss` L2-normalizes over all `769` columns (`attn_all`) *before* slicing `:768`
+       spatial patches, allowing multiple spare slots to share the sink with zero diversity penalty.
+
+6. Unchanged From Experiment 04:
+   - Identical `proportionate_val_split` (`train=886, val=199`), identical burst-capping sampler
+     (`max_train_per_cell=8.0`), identical backbone (`unfreeze_blocks=4`), identical `Tanh-L1` saturated
+     loss (`s=50m, eps=1.5m, alpha=0.05`), identical `raw_sum` (`probs @ adj.T`) consensus formula, and
+     identical AdamW/LambdaLR schedule.
+
