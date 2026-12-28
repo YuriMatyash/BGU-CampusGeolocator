@@ -59,7 +59,8 @@ changes:
 
 
 observations:
-
+huge improvement, we're down to 4-5m val error from 18m
+It seems like the model was still learning VERY VERY VERY slowly and 250epochs was maybe still too early to stop, best epoch was 249.
 ------------------------------------------------------------------------------
 '''
 
