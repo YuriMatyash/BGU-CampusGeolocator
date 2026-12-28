@@ -14,7 +14,7 @@ if register_heif_opener is not None:
 
 # Configuration
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATASET_DIR = PROJECT_ROOT / "dataset"
+DATASET_DIR = PROJECT_ROOT / "dataset/test"
 OUTPUT_CSV = DATASET_DIR / "coordinates.csv"
 
 SUPPORTED_FORMATS = {".jpg", ".jpeg", ".png", ".heic", ".heif"}

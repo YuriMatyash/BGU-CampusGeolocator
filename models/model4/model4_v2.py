@@ -1,3 +1,18 @@
+'''
+--- V2 ---
+chain of thought:
+models struggles to get good generalization, dropout and wd should help.
+I'm concerned different models might overfit sooner, different LR should have been implemented earlier...
+
+changes:
+- Added dropout to the CNN 
+- Added different LR for different networks
+- Added weight decay
+
+observations:
+slightly better generalization, very little improvement though
+'''
+
 from pathlib import Path
 
 import torch
@@ -15,7 +30,7 @@ import matplotlib.pyplot as plt
 from PIL import Image
 import json
 
-RUN_NAME = "run_1"
+RUN_NAME = "run_2_V2"
 
 # Models
 SEG_MODEL = "nvidia/segformer-b0-finetuned-ade-512-512"
@@ -35,17 +50,20 @@ MASK_CLASSES = {
 NUM_MASKS = len(MASK_CLASSES)
 
 # Paths
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 TRAIN_DIR = ROOT / "dataset/train"
 TEST_DIR = ROOT / "dataset/test"
 MASK_DIR = ROOT / "dataset/masks"
 OUTPUT_DIR = ROOT / "results/stn_seg_cnn" / RUN_NAME
 
 # Hyperparameters
+WEIGHT_DECAY = 0.1
 IMAGE_SIZE = 224
 BATCH_SIZE = 16
 EPOCHS = 50
-LEARNING_RATE = 1e-4
+LR_REGRESSION= 1e-4
+LR_CNN = 1e-4
+LR_STN = 1e-5
 VAL_FRACTION = 0.2
 EVALUATE_TEST = False
 SEED = 42
@@ -256,10 +274,13 @@ class SemanticCNN(nn.Module):
         self.network = nn.Sequential(
             nn.Conv2d(NUM_MASKS, 16, kernel_size=5, stride=2, padding=2),
             nn.ReLU(),
+            nn.Dropout2d(0.2),
             nn.Conv2d(16, 32, kernel_size=3, stride=2, padding=1),
             nn.ReLU(),
+            nn.Dropout2d(0.2),
             nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1),
             nn.ReLU(),
+            nn.Dropout2d(0.2),
             nn.AdaptiveAvgPool2d((4, 4)),
             nn.Flatten(),
             nn.Linear(64 * 4 * 4, 128),
@@ -292,8 +313,10 @@ class CampusGeolocator(nn.Module):
         self.regressor = nn.Sequential(
             nn.Linear(384 + 128, 128),
             nn.ReLU(),
+            nn.Dropout(0.2),
             nn.Linear(128, 64),
             nn.ReLU(),
+            nn.Dropout(0.2),
             nn.Linear(64, 2)
         )
 
@@ -331,7 +354,11 @@ model = CampusGeolocator().to(DEVICE)
 ###########################
 criterion = nn.MSELoss()
 
-optimizer = torch.optim.AdamW(filter(lambda p: p.requires_grad, model.parameters()),lr=LEARNING_RATE)
+optimizer = torch.optim.AdamW([
+    {"params": model.stn.parameters(), "lr": LR_STN},
+    {"params": model.semantic_cnn.parameters(), "lr": LR_CNN},
+    {"params": model.regressor.parameters(), "lr": LR_REGRESSION}
+], weight_decay=WEIGHT_DECAY)
 
 # returns the error in meters
 # MSE doesn't make sense for us, we want to see the error in meters
@@ -451,8 +478,12 @@ summary = {
     "image_size": IMAGE_SIZE,
     "batch_size": BATCH_SIZE,
     "epochs": EPOCHS,
-    "learning_rate": LEARNING_RATE,
-    "weight_decay": optimizer.param_groups[0]["weight_decay"],
+    "lr_stn": LR_STN,
+    "lr_cnn": LR_CNN,
+    "lr_regression": LR_REGRESSION,
+    "weight_decay": WEIGHT_DECAY,
+    "dropout_cnn": 0.2,
+    "dropout_regression": 0.2,
     "seed": SEED,
     "val_fraction": VAL_FRACTION,
 

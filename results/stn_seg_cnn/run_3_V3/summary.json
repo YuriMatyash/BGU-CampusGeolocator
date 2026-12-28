@@ -1,0 +1,46 @@
+{
+    "model": "facebook/dinov2-base",
+    "segmentation_model": "nvidia/segformer-b5-finetuned-ade-640-640",
+    "mask_classes": {
+        "wall": 0,
+        "building": 1,
+        "sky": 2,
+        "tree": 4,
+        "road": 6,
+        "window": 8,
+        "grass": 9,
+        "sidewalk": 11,
+        "door": 14,
+        "plant": 17
+    },
+    "image_size": 224,
+    "batch_size": 16,
+    "epochs": 100,
+    "lr_cnn": 0.0001,
+    "lr_regression": 0.0001,
+    "weight_decay": 0.1,
+    "stn_pretrained": true,
+    "stn_frozen": true,
+    "stn_weights": "results/stn_pretraining/pretrained_stn.pt",
+    "dropout_cnn": 0.2,
+    "dropout_regression": 0.2,
+    "seed": 42,
+    "val_fraction": 0.2,
+    "max_rotation": 15.0,
+    "rotation_prob": 0.5,
+    "brightness": 0.2,
+    "contrast": 0.2,
+    "train_size": 934,
+    "val_size": 234,
+    "test_size": 372,
+    "best_epoch": 85,
+    "best_val_error_m": 18.487655215145427,
+    "coord_mean": {
+        "x": 34.80386946535754,
+        "y": 31.261911269595707
+    },
+    "coord_std": {
+        "x": 0.0009428671015298947,
+        "y": 0.00020033925652942965
+    }
+}

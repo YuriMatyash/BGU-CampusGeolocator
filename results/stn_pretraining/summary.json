@@ -1,0 +1,16 @@
+{
+    "best_epoch": 131,
+    "best_val_loss": 0.004430317574650304,
+    "best_val_angle_mae": 5.281622287554619,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "batch_size": 32,
+    "rotation_distribution": "normal",
+    "rotation_std": 15.0,
+    "max_rotation_degrees": 45.0,
+    "epochs": 200,
+    "extra_zoom": 0.15,
+    "correct_with_zoom": true,
+    "seed": 42,
+    "val_fraction": 0.2
+}

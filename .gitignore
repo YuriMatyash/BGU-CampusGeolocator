@@ -3,6 +3,7 @@ dataset/
 dataset
 desktop.ini
 models/model2/masks/
+results/**/stn_visualizations/
 
 # Virtual environments
 .venv/
